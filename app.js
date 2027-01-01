@@ -179,6 +179,41 @@
     return allGroups.find(function (g) { return groupKeyOf(g) === state.groupId; }) || allGroups[0];
   }
 
+  function tripRange(group) {
+    const days = daysOf(group)
+      .map(function (day) { return parseISODate(day.date); })
+      .filter(Boolean)
+      .sort();
+    if (!days.length) return null;
+    return { start: days[0], end: days[days.length - 1] };
+  }
+
+  function isCancelledGroup(group) {
+    return (group.meta || {}).status === 'cancelled';
+  }
+
+  function getCurrentTrip() {
+    const today = todayISO();
+    const active = allGroups.filter(function (g) {
+      if (isCancelledGroup(g)) return false;
+      const range = tripRange(g);
+      return Boolean(range) && range.start <= today && range.end >= today;
+    });
+    if (active.length) {
+      return active.sort(function (a, b) {
+        return tripRange(b).start.localeCompare(tripRange(a).start);
+      })[0];
+    }
+    const future = allGroups.filter(function (g) {
+      if (isCancelledGroup(g)) return false;
+      const range = tripRange(g);
+      return Boolean(range) && range.start > today;
+    }).sort(function (a, b) {
+      return tripRange(a).start.localeCompare(tripRange(b).start);
+    });
+    return future[0] || null;
+  }
+
   /* 附件类型：优先用数据里的 kind，缺失时按文件名猜 */
   function kindOf(name) {
     const s = String(name || '');
@@ -1531,6 +1566,13 @@
     if (editorCard && editorCard.scrollIntoView) {
       editorCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+    if (isNew) {
+      const firstDate = $('editorDays').querySelector('.editor-day[data-day-index="0"] [data-day-field="date"]');
+      if (firstDate) {
+        firstDate.focus();
+        if (firstDate.select) firstDate.select();
+      }
+    }
   }
 
   function clearEditorError() {
@@ -1850,9 +1892,14 @@
   });
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !menuEl.hidden) {
-      closeMenu();
-      pickerBtn.focus();
+    if (e.key === 'Escape') {
+      if (!menuEl.hidden) {
+        closeMenu();
+        pickerBtn.focus();
+      } else {
+        const modal = $('importModal');
+        if (modal && !modal.hidden) closeImportModal();
+      }
     }
   });
 
@@ -1871,7 +1918,6 @@
       guide: '导游',
       resources: '资源',
       finance: '财务',
-      reports: '报表',
       data: '资料'
     };
     const titleEl = $('pageTitle');
@@ -1885,7 +1931,8 @@
   }
 
   function updateOverviewVisibility() {
-    const has = allGroups.length > 0;
+    const current = currentGroup();
+    const has = Boolean(current);
     const overviewContent = $('overviewContent');
     const emptyState = $('emptyState');
     if (overviewContent) overviewContent.hidden = !has;
@@ -2030,10 +2077,12 @@
   }
 
   renderTripList('');
-  if (allGroups.length) {
+  const currentTrip = getCurrentTrip();
+  if (currentTrip) {
+    state.groupId = groupKeyOf(currentTrip);
     selectGroup(state.groupId);
-    updateOverviewVisibility();
   } else {
-    updateOverviewVisibility();
+    state.groupId = '';
   }
+  updateOverviewVisibility();
 })();
