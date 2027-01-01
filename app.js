@@ -12,7 +12,6 @@
 
   const SCHEMA = window.ROLLUP_SCHEMA || {};
   const STATUS = SCHEMA.statusChoices || [];
-  const OPS = SCHEMA.operationKeys || [];
   const KINDS = SCHEMA.attachmentKinds || {};
   const SOURCES = SCHEMA.sourceLabels || {};
   const PACKAGE_FIELDS = SCHEMA.packageFields || [];
@@ -101,7 +100,6 @@
   }
 
   const STORE_GROUP = 'rollup.currentGroup';
-  const STORE_OPS = 'rollup.operations.';
   const STORE_LOCAL_GROUPS = 'rollup.localGroups';
 
   const storedGroups = (window.ROLLUP_GROUPS && Array.isArray(window.ROLLUP_GROUPS.groups))
@@ -130,19 +128,35 @@
     };
   }
 
-  const allGroups = storedGroups.concat(
-    localGroups.filter(function (g) {
-      return !storedGroups.some(function (item) { return groupKeyOf(item) === groupKeyOf(g); });
-    }),
+  function buildAllGroups() {
+    const map = new Map();
+    storedGroups.forEach(function (group) { map.set(groupKeyOf(group), group); });
+    localGroups.forEach(function (group) { map.set(groupKeyOf(group), group); });
     mailTrips
-      .filter(function (t) {
-        return !storedGroups.concat(localGroups).some(function (g) { return g.meta && g.meta.groupId === t.code; });
-      })
-      .map(fromMailTrip)
-  );
+      .filter(function (trip) { return !map.has(trip.code); })
+      .forEach(function (trip) { map.set(trip.code, fromMailTrip(trip)); });
+    return Array.from(map.values());
+  }
 
-  const state = { groupId: readStored(STORE_GROUP) || groupKeyOf(allGroups[0]), dayIndex: 0 };
-  const editorState = { group: null, originalKey: '', isNew: false };
+  let allGroups = buildAllGroups();
+
+  function rebuildAllGroups() {
+    allGroups = buildAllGroups();
+  }
+
+  function commitLocalGroups(next) {
+    localGroups.length = 0;
+    localGroups.push.apply(localGroups, next);
+    try {
+      localStorage.setItem(STORE_LOCAL_GROUPS, JSON.stringify(localGroups));
+    } catch (error) {
+      throw error;
+    }
+    rebuildAllGroups();
+  }
+
+  const state = { groupId: initialGroupId(), dayIndex: 0, browsing: false };
+  const editorState = { group: null, originalKey: '', isNew: false, detailsOpen: true, daysDetailsOpen: true, codeTouched: false };
 
   /* ---------- 小工具 ---------- */
   function $(id) { return document.getElementById(id); }
@@ -161,7 +175,79 @@
   }
 
   function currentGroup() {
-    return allGroups.find(function (g) { return groupKeyOf(g) === state.groupId; }) || allGroups[0];
+    return allGroups.find(function (g) { return groupKeyOf(g) === state.groupId; }) || null;
+  }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+
+  function todayISO() {
+    const now = new Date();
+    return now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+  }
+
+  function todayCompact() { return todayISO().replace(/-/g, ''); }
+
+  function parseISODate(v) {
+    const s = String(v || '').trim();
+    let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+    m = /^(\d{4})(\d{2})(\d{2})/.exec(s);
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+    return '';
+  }
+
+  function tripRange(group) {
+    const days = daysOf(group)
+      .map(function (day) { return { day: day, date: parseISODate(day.date) }; })
+      .filter(function (x) { return Boolean(x.date); });
+    if (!days.length) return null;
+    days.sort(function (a, b) { return a.date.localeCompare(b.date); });
+    return { start: days[0].date, end: days[days.length - 1].date };
+  }
+
+  function isCancelledGroup(group) {
+    return (group.meta || {}).status === 'cancelled';
+  }
+
+  function getCurrentTrip() {
+    const today = todayISO();
+    const active = allGroups.filter(function (g) {
+      if (isCancelledGroup(g)) return false;
+      const range = tripRange(g);
+      return Boolean(range) && range.start <= today && range.end >= today;
+    });
+    if (active.length) {
+      return active.sort(function (a, b) {
+        return tripRange(b).start.localeCompare(tripRange(a).start);
+      })[0];
+    }
+    const future = allGroups.filter(function (g) {
+      if (isCancelledGroup(g)) return false;
+      const range = tripRange(g);
+      return Boolean(range) && range.start > today;
+    }).sort(function (a, b) {
+      return tripRange(a).start.localeCompare(tripRange(b).start);
+    });
+    return future[0] || null;
+  }
+
+  function firstDayOf(group) {
+    const days = daysOf(group).slice().sort(function (a, b) {
+      return parseISODate(a.date).localeCompare(parseISODate(b.date));
+    });
+    return days[0] || null;
+  }
+
+  function defaultCodeForDay(day) {
+    const date = parseISODate(day && day.date);
+    return 'PTA' + (date || todayISO()).replace(/-/g, '');
+  }
+
+  function initialGroupId() {
+    const current = getCurrentTrip();
+    if (current) return groupKeyOf(current);
+    const stored = readStored(STORE_GROUP);
+    return allGroups.some(function (g) { return groupKeyOf(g) === stored; }) ? stored : '';
   }
 
   /* 附件类型：优先用数据里的 kind，缺失时按文件名猜 */
@@ -443,20 +529,17 @@
     const day = days[dayIdx];
     const texts = detailTexts(day);
     const mk = marks(day);
-    const ops = operationsOf(group);
-    const opsKeys = Object.keys(ops);
-    const opsDone = opsKeys.filter(function (k) { return ops[k]; }).length;
-    const opsLeft = opsKeys.length - opsDone;
-    const pay = data.payments || {};
     const doneCount = mk.filter(function (m) { return m === 'done'; }).length;
+    const pax = (Number(data.adults) || 0) + (Number(data.children) || 0) + (Number(data.infant) || 0);
+    const first = days[0] ? parseDay(days[0].date) : null;
+    const last = days[days.length - 1] ? parseDay(days[days.length - 1].date) : null;
 
     const host = $('kpiGrid');
     host.textContent = '';
 
     const st = statusOf((group.meta || {}).status);
     host.append(kpiCard(
-      '在团人数', st.label, badgeTone(st.tone),
-      (Number(data.adults) || 0) + (Number(data.children) || 0) + (Number(data.infant) || 0), '人',
+      '在团人数', st.label, badgeTone(st.tone), pax, '人',
       '成人 ' + (Number(data.adults) || 0) + ' · 儿童 ' + (Number(data.children) || 0) + ' · 婴儿 ' + (Number(data.infant) || 0)
     ));
 
@@ -468,15 +551,14 @@
     ));
 
     host.append(kpiCard(
-      '待办事项', opsLeft ? opsLeft + ' 项待办' : (opsKeys.length ? '全部完成' : '无'), opsLeft ? 'amber' : 'up',
-      opsLeft, '项',
-      'operations 共 ' + opsKeys.length + ' 项 · 已完成 ' + opsDone + ' 项'
+      '行程天数', days.length ? '已安排' : '待补', '', days.length, '天',
+      first && last ? first.md + ' – ' + last.md : 'dayPlans[] 为空'
     ));
 
     host.append(kpiCard(
-      '已收团款', 'payments', pay.received ? 'up' : '',
-      money(pay.received), '',
-      '待收尾款 ' + money(pay.remaining)
+      '当天进度', texts.length ? doneCount + ' / ' + texts.length : '—', texts.length ? 'up' : '',
+      texts.length ? doneCount : 0, ' / ' + texts.length,
+      texts.length ? '已完成节点' : '今日节点待解析'
     ));
   }
 
@@ -770,7 +852,7 @@
     });
   }
 
-  /* ---------- 费用概览（data.invoiceItems[] 按 code 汇总 + data.payments） ---------- */
+  /* ---------- 费用概览（data.invoiceItems[] 按 code 汇总） ---------- */
   function feeRow(label, num, color, hint, isTotal) {
     const row = document.createElement('div');
     row.className = 'fee' + (isTotal ? ' total' : '');
@@ -790,7 +872,6 @@
   function renderFees(group) {
     const data = group.data || {};
     const items = Array.isArray(data.invoiceItems) ? data.invoiceItems : [];
-    const pay = data.payments || {};
     const host = $('feeList');
     host.textContent = '';
 
@@ -820,75 +901,7 @@
     });
 
     if (map.size) host.append(feeRow('合计（invoiceItems）', money(total), 'var(--red)', '', true));
-    if (pay.received || pay.remaining) {
-      host.append(feeRow('已收团款', money(pay.received), 'var(--green)', 'data.payments.received'));
-      host.append(feeRow('待收尾款', money(pay.remaining), 'var(--amber)', 'data.payments.remaining'));
-    }
-
     if (!host.childNodes.length) host.append(emptyBox('data.invoiceItems[]', '为空，费用还没解析'));
-  }
-
-  /* ---------- 操作清单（data.operations{} 的 13 个流程开关） ---------- */
-  function operationsOf(group) {
-    const data = group.data || {};
-    const raw = data.operations || null;
-    if (!raw || !Object.keys(raw).length) return {};
-
-    const out = {};
-    OPS.forEach(function (k) { out[k] = !!raw[k]; });
-    Object.keys(raw).forEach(function (k) { if (!(k in out)) out[k] = !!raw[k]; });
-
-    /* 本地勾选覆盖（key: rollup.operations.<groupId>） */
-    const saved = readStored(STORE_OPS + groupKeyOf(group));
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        Object.keys(parsed).forEach(function (k) { if (k in out) out[k] = !!parsed[k]; });
-      } catch (e) { /* 坏数据忽略 */ }
-    }
-    return out;
-  }
-
-  function saveOperations(group, ops) {
-    writeStored(STORE_OPS + groupKeyOf(group), JSON.stringify(ops));
-  }
-
-  function renderOperations(group) {
-    const ops = operationsOf(group);
-    const keys = Object.keys(ops);
-    const host = $('opsList');
-    host.textContent = '';
-
-    const done = keys.filter(function (k) { return ops[k]; }).length;
-    $('opsSub').textContent = keys.length
-      ? 'operations{} · ' + keys.length + ' 项 · 已完成 ' + done + ' 项'
-      : 'operations{} 为空';
-
-    if (!keys.length) {
-      host.append(emptyBox('data.operations{}', '为空，流程清单还没生成'));
-      return;
-    }
-
-    keys.forEach(function (key) {
-      const row = document.createElement('div');
-      row.className = 'todo' + (ops[key] ? ' done' : '');
-      row.dataset.operationKey = key;
-
-      const check = document.createElement('span');
-      check.className = 'check';
-      check.append(icon('check'));
-
-      const txt = document.createElement('div');
-      txt.className = 'txt';
-      const b = document.createElement('b');
-      b.textContent = key;
-      const small = document.createElement('small');
-      small.textContent = ops[key] ? '已完成' : '未完成';
-      txt.append(b, small);
-
-      row.append(check, txt);
-      host.append(row);
-    });
   }
 
   function renderGuide(group) {
@@ -1355,16 +1368,6 @@
     renderGmailStatus();
   }
 
-  const pickerEl = $('tripPicker');
-  const pickerBtn = $('tripPickerBtn');
-  const pickerCode = $('tripPickerCode');
-  const menuEl = $('tripMenu');
-  const listEl = $('tripList');
-  const searchEl = $('tripMenuSearch');
-  const emptyEl = $('tripMenuEmpty');
-  const countEl = $('tripMenuCount');
-  const footEl = $('tripMenuFoot');
-
   function daysOf(group) {
     return Array.isArray((group.data || {}).dayPlans) ? group.data.dayPlans : [];
   }
@@ -1394,7 +1397,6 @@
     renderResources(group, days[state.dayIndex]);
     renderGuests(group);
     renderFees(group);
-    renderOperations(group);
     renderGuide(group);
   }
 
@@ -1420,7 +1422,18 @@
         children: 0,
         infant: 0,
         note: '',
-        dayPlans: [],
+        dayPlans: [{
+          index: 1,
+          date: todayISO(),
+          destination: '',
+          places: [],
+          sites: [],
+          supplierList: [],
+          connectedCarrier: [],
+          dayPlanDetailTexts: [],
+          status: '',
+          note: ''
+        }],
         flights: [],
         assignments: {},
         guestsDetail: [],
@@ -1468,19 +1481,41 @@
       head.className = 'editor-day-head';
       const title = document.createElement('b');
       title.textContent = '第 ' + (dayIndex + 1) + ' 天';
+
+      const dateWrap = document.createElement('div');
+      dateWrap.className = 'editor-day-date';
+      const date = document.createElement('input');
+      date.type = 'date';
+      date.value = parseISODate(day.date) || '';
+      date.dataset.dayField = 'date';
+      date.setAttribute('aria-label', '第 ' + (dayIndex + 1) + ' 天日期');
+      dateWrap.append(date);
+
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'editor-day-toggle';
+      const more = document.createElement('div');
+      more.className = 'editor-day-more';
+      more.hidden = !editorState.daysDetailsOpen;
+      toggle.textContent = more.hidden ? '更多信息' : '收起更多';
+      toggle.addEventListener('click', function () {
+        more.hidden = !more.hidden;
+        toggle.textContent = more.hidden ? '更多信息' : '收起更多';
+      });
+      head.append(title, dateWrap, toggle);
+
       const removeDay = document.createElement('button');
       removeDay.type = 'button';
       removeDay.className = 'btn';
       removeDay.dataset.editorAction = 'remove-day';
       removeDay.dataset.dayIndex = String(dayIndex);
       removeDay.textContent = '删除这一天';
-      head.append(title, removeDay);
+      head.append(removeDay);
+      card.append(head);
 
       const fields = document.createElement('div');
       fields.className = 'editor-day-fields';
-      const date = parseDay(day.date);
       fields.append(
-        editorField('日期', 'date', date ? date.iso : '', { type: 'date' }),
         editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' }),
         editorField('游玩城市（逗号分隔）', 'places', listField(day.places), { list: 'datalist-attraction', wide: true }),
         editorField('景点（逗号分隔）', 'sites', listField(day.sites), { list: 'datalist-attraction', wide: true }),
@@ -1491,6 +1526,8 @@
       fields.querySelectorAll('input').forEach(function (input) {
         input.dataset.dayField = input.name;
       });
+      more.append(fields);
+      card.append(more);
 
       const nodes = document.createElement('div');
       nodes.className = 'editor-nodes';
@@ -1508,7 +1545,7 @@
       addNode.textContent = '添加行程节点';
       dayActions.append(addNode);
 
-      card.append(head, fields, nodes, dayActions);
+      card.append(nodes, dayActions);
       host.append(card);
     });
   }
@@ -1546,20 +1583,36 @@
     editorState.group = cloneRecord(group);
     editorState.originalKey = isNew ? '' : groupKeyOf(group);
     editorState.isNew = Boolean(isNew);
+    editorState.detailsOpen = !isNew;
+    editorState.daysDetailsOpen = !isNew;
+    editorState.codeTouched = Boolean((group.meta || {}).groupId);
+
+    const form = $('itineraryForm');
+    const codeInput = form.elements.groupId;
+    codeInput.value = (group.meta || {}).groupId || '';
+    codeInput.readOnly = !isNew;
     $('editorTitle').textContent = isNew ? '新建行程' : '编辑行程 · ' + (groupKeyOf(group) || '未命名团');
-    $('itineraryForm').elements.groupId.value = (group.meta || {}).groupId || '';
-    $('itineraryForm').elements.travelAgency.value = (group.data || {}).travelAgency || group.data.companyName || '';
-    $('itineraryForm').elements.guestTourLeader.value = (group.data || {}).guestTourLeader || '';
-    $('itineraryForm').elements.adults.value = Number((group.data || {}).adults) || '';
-    $('itineraryForm').elements.children.value = Number((group.data || {}).children) || '';
-    $('itineraryForm').elements.infant.value = Number((group.data || {}).infant) || '';
+    $('codeHint').textContent = isNew
+      ? '未填团号时，自动使用 PTA + 第一天日期'
+      : '编辑时保留原团号；如需修改请新建行程。';
+    $('editorAdvanced').hidden = !editorState.detailsOpen;
+    $('expandEditorBtn').textContent = editorState.detailsOpen ? '收起更多信息' : '展开更多信息';
+
     $('editorCard').hidden = false;
     $('editorStatus').hidden = true;
     clearEditorError();
     renderEditorDays(group);
+
     const editorCard = $('editorCard');
     if (editorCard && editorCard.scrollIntoView) {
       editorCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (isNew) {
+      const firstDate = $('editorDays').querySelector('.editor-day[data-day-index="0"] .editor-day-date input');
+      if (firstDate) {
+        firstDate.focus();
+        if (firstDate.select) firstDate.select();
+      }
     }
   }
 
@@ -1614,6 +1667,11 @@
         dayPlanDetailTexts: nodes
       });
     });
+    const days = data.dayPlans;
+    if (editorState.isNew && !String(record.meta.groupId || '').trim()) {
+      record.meta.groupId = days.length ? defaultCodeForDay(days[0]) : defaultCodeForDay({ date: todayISO() });
+      form.elements.groupId.value = record.meta.groupId;
+    }
     return record;
   }
 
@@ -1657,10 +1715,26 @@
     event.preventDefault();
     clearEditorError();
     const record = readEditorRecord();
+    const days = (record.data && record.data.dayPlans) || [];
+    if (!days.length) {
+      showEditorError('至少保留一天行程。');
+      return;
+    }
+    const invalidIndex = days.findIndex(function (day) { return !parseISODate(day.date); });
+    if (invalidIndex >= 0) {
+      showEditorError('请填写第 ' + (invalidIndex + 1) + ' 天的日期。');
+      const input = $('editorDays').querySelector('.editor-day[data-day-index="' + invalidIndex + '"] .editor-day-date input');
+      if (input) input.focus();
+      return;
+    }
     const key = groupKeyOf(record);
     if (!key) {
       showEditorError('请填写团号后再保存。');
       $('itineraryForm').elements.groupId.focus();
+      return;
+    }
+    if (!editorState.isNew && key !== editorState.originalKey) {
+      showEditorError('编辑行程不能修改团号，请新建行程后再操作。');
       return;
     }
     const duplicate = allGroups.find(function (group) {
@@ -1675,26 +1749,15 @@
     record.meta.status = record.meta.status || 'lead';
     record.meta.source = record.meta.source || 'manual';
     record.meta.latestUpdate = new Date().toISOString();
+
+    const nextLocal = localGroups.filter(function (group) {
+      return groupKeyOf(group) !== editorState.originalKey && groupKeyOf(group) !== key;
+    }).concat([record]);
     try {
-      const nextLocal = localGroups.filter(function (group) {
-        return groupKeyOf(group) !== editorState.originalKey && groupKeyOf(group) !== key;
-      }).concat([record]);
-      localStorage.setItem(STORE_LOCAL_GROUPS, JSON.stringify(nextLocal));
-      localGroups.splice(0, localGroups.length, ...nextLocal);
+      commitLocalGroups(nextLocal);
     } catch (error) {
       showEditorError('保存失败：浏览器本地存储不可用或空间不足。请先复制行程内容，避免关闭页面后丢失。');
       return;
-    }
-
-    const oldIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === editorState.originalKey; });
-    const existingIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === key; });
-    if (oldIndex >= 0) allGroups.splice(oldIndex, 1);
-    const newIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === key; });
-    if (newIndex >= 0) allGroups.splice(newIndex, 1, record);
-    else allGroups.push(record);
-    if (existingIndex >= 0 && existingIndex !== oldIndex && editorState.originalKey !== key) {
-      const stale = allGroups.findIndex(function (group) { return groupKeyOf(group) === editorState.originalKey; });
-      if (stale >= 0) allGroups.splice(stale, 1);
     }
 
     $('editorCard').hidden = true;
@@ -1703,7 +1766,6 @@
     $('editorStatus').textContent = '行程已保存在此浏览器。当前仅本机可见，尚未同步 Supabase。';
     editorState.group = null;
     selectGroup(key);
-    updateOverviewVisibility();
   }
 
   function entryOf(group) {
@@ -1721,52 +1783,381 @@
     };
   }
 
-  function renderTripList(keyword) {
-    const kw = String(keyword || '').trim().toLowerCase();
-    const entries = allGroups.map(entryOf).filter(function (e) { return !kw || e.text.indexOf(kw) >= 0; });
-    listEl.textContent = '';
+  function treeSectionOf(group, currentKey) {
+    if (isCancelledGroup(group)) return 'history';
+    if (groupKeyOf(group) === currentKey) return 'current';
+    const range = tripRange(group);
+    if (!range) return 'unscheduled';
+    const today = todayISO();
+    if (range.start > today) return 'future';
+    return 'history';
+  }
 
-    entries.forEach(function (entry) {
-      const item = document.createElement('li');
-      item.className = 'trip-item' + (entry.key === state.groupId ? ' is-active' : '');
-      item.dataset.tripKey = entry.key;
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', entry.key === state.groupId ? 'true' : 'false');
+  function renderTreeCurrent(current) {
+    const host = $('treeCurrent');
+    host.textContent = '';
+    const kicker = document.createElement('div');
+    kicker.className = 'tree-kicker';
+    kicker.textContent = '当下团';
+    const code = document.createElement('div');
+    code.className = 'tree-current-code';
+    code.textContent = current ? groupKeyOf(current) : '—';
+    const title = document.createElement('div');
+    title.className = 'tree-current-meta';
+    title.textContent = current ? groupTitle(current) : '暂无当下团';
+    const meta = document.createElement('div');
+    meta.className = 'tree-current-meta';
+    meta.textContent = current
+      ? (function () {
+          const range = tripRange(current);
+          const pax = (Number((current.data || {}).adults) || 0) + (Number((current.data || {}).children) || 0) + (Number((current.data || {}).infant) || 0);
+          return (range ? range.start.slice(5).replace('-', '.') + ' – ' + range.end.slice(5).replace('-', '.') : '日期待解析')
+            + ' · ' + (pax || 0) + ' 人 · ' + statusOf((current.meta || {}).status).label;
+        })()
+      : '导入已有团包，或新建一个行程。';
+    host.append(kicker, code, title, meta);
 
-      const line = document.createElement('div');
-      line.className = 'line';
-      const code = document.createElement('b');
-      code.textContent = entry.code;
-      const tag = document.createElement('span');
-      tag.className = 'tag';
-      tag.textContent = entry.tag;
-      const sub = document.createElement('small');
-      sub.textContent = entry.sub;
+    if (current && state.browsing && state.groupId !== groupKeyOf(current)) {
+      const actions = document.createElement('div');
+      actions.className = 'tree-current-actions';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'btn';
+      back.textContent = '返回当下团';
+      back.addEventListener('click', backToCurrent);
+      actions.append(back);
+      host.append(actions);
+    }
+  }
 
-      line.append(code, tag);
-      item.append(line, sub);
-      listEl.append(item);
+  function renderTreeGroup(group, currentKey) {
+    const row = document.createElement('div');
+    row.className = 'tree-trip-row';
+    const key = groupKeyOf(group);
+    const days = daysOf(group);
+    let children = null;
+
+    if (days.length) {
+      const caret = document.createElement('button');
+      caret.type = 'button';
+      caret.className = 'tree-caret';
+      caret.textContent = '›';
+      caret.setAttribute('aria-expanded', 'false');
+      caret.setAttribute('aria-label', '展开或收起天数');
+      caret.addEventListener('click', function (event) {
+        event.stopPropagation();
+        if (!children) return;
+        const hidden = children.hidden;
+        children.hidden = !hidden;
+        caret.textContent = hidden ? '⌄' : '›';
+        caret.setAttribute('aria-expanded', hidden ? 'true' : 'false');
+      });
+      row.append(caret);
+    }
+
+    const trip = document.createElement('button');
+    trip.type = 'button';
+    trip.className = 'tree-trip' + (key === currentKey ? ' is-current' : '');
+    const top = document.createElement('div');
+    top.className = 'tree-trip-top';
+    const code = document.createElement('span');
+    code.className = 'tree-trip-code';
+    code.textContent = key || '—';
+    const title = document.createElement('span');
+    title.className = 'tree-trip-title';
+    title.textContent = groupTitle(group);
+    top.append(code, title);
+
+    const meta = document.createElement('div');
+    meta.className = 'tree-trip-meta';
+    const range = tripRange(group);
+    const pax = (Number((group.data || {}).adults) || 0) + (Number((group.data || {}).children) || 0) + (Number((group.data || {}).infant) || 0);
+    const parts = [];
+    if (range) parts.push(range.start.slice(5).replace('-', '.') + ' – ' + range.end.slice(5).replace('-', '.'));
+    else parts.push('日期待解析');
+    parts.push(statusOf((group.meta || {}).status).label);
+    if (pax) parts.push(pax + ' 人');
+    meta.textContent = parts.join(' · ');
+
+    trip.append(top, meta);
+    trip.addEventListener('click', function () { selectTreeGroup(key, null); });
+    row.append(trip);
+
+    if (days.length) {
+      children = document.createElement('div');
+      children.className = 'tree-children';
+      children.hidden = key !== currentKey;
+      days.forEach(function (day, dayIndex) {
+        const dayButton = document.createElement('button');
+        dayButton.type = 'button';
+        dayButton.className = 'tree-day';
+        const date = parseISODate(day.date);
+        const place = (day.places || []).join(' / ') || day.destination || '待安排';
+        dayButton.textContent = (dayIndex + 1) + ' · ' + (date ? date.slice(5).replace('-', '.') : '待定') + ' · ' + place;
+        dayButton.addEventListener('click', function (event) {
+          event.stopPropagation();
+          selectTreeGroup(key, dayIndex);
+        });
+        children.append(dayButton);
+      });
+      row.append(children);
+    }
+
+    return row;
+  }
+
+  function renderTree() {
+    const current = getCurrentTrip();
+    const currentKey = current ? groupKeyOf(current) : '';
+    renderTreeCurrent(current);
+
+    const nodes = $('treeNodes');
+    nodes.textContent = '';
+    const sections = [
+      { key: 'current', label: '当下团' },
+      { key: 'future', label: '未来' },
+      { key: 'history', label: '历史' },
+      { key: 'unscheduled', label: '待安排' }
+    ];
+    const buckets = {};
+    sections.forEach(function (section) { buckets[section.key] = []; });
+    allGroups.forEach(function (group) {
+      const key = treeSectionOf(group, currentKey);
+      if (buckets[key]) buckets[key].push(group);
     });
 
-    emptyEl.hidden = entries.length > 0;
-    emptyEl.textContent = allGroups.length ? '没有匹配的团' : '还没有行程，点击“新建行程”开始设计';
-    countEl.textContent = allGroups.length + ' 个团';
-    footEl.textContent = 'data/groups.js ' + storedGroups.length + ' 个 groupRecord · data/trips.js '
-      + mailTrips.length + ' 个团包邮件';
+    sections.forEach(function (section) {
+      const list = buckets[section.key];
+      if (!list.length) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'tree-section';
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'tree-group-head';
+      head.setAttribute('aria-expanded', 'true');
+      head.append(document.createTextNode(section.label + ' · ' + list.length));
+      const listHost = document.createElement('div');
+      listHost.className = 'tree-nodes';
+      list.forEach(function (group) { listHost.append(renderTreeGroup(group, currentKey)); });
+      wrap.append(head, listHost);
+      head.addEventListener('click', function () {
+        const hidden = listHost.hidden;
+        listHost.hidden = !hidden;
+        head.setAttribute('aria-expanded', hidden ? 'true' : 'false');
+      });
+      nodes.append(wrap);
+    });
+
+    if (!nodes.childNodes.length) {
+      const empty = document.createElement('p');
+      empty.className = 'tree-empty';
+      empty.textContent = '还没有行程，点击“新建团”或“导入团包”。';
+      nodes.append(empty);
+    }
+
+    $('treeSub').textContent = current ? '当前 / 未来 / 历史 / 待安排' : '未来 / 历史 / 待安排';
   }
 
-  function selectGroup(key) {
-    const hit = allGroups.find(function (g) { return groupKeyOf(g) === key; }) || allGroups[0];
+  function openTree() {
+    renderTree();
+    const scrim = $('treeScrim');
+    if (scrim) scrim.hidden = false;
+    document.body.classList.add('tree-open');
+    const close = $('treeCloseBtn');
+    if (close) close.focus();
+  }
+
+  function closeTree() {
+    const scrim = $('treeScrim');
+    if (scrim) scrim.hidden = true;
+    document.body.classList.remove('tree-open');
+    const button = $('structureBtn');
+    if (button) button.focus();
+  }
+
+  function updateHeader() {
+    const current = getCurrentTrip();
+    const currentKey = current ? groupKeyOf(current) : '';
+    const codeEl = $('headerCurrentCode');
+    if (codeEl) codeEl.textContent = currentKey || '—';
+    const back = $('backCurrentBtn');
+    if (back) back.hidden = !(state.groupId && state.groupId !== currentKey);
+  }
+
+  function selectGroup(key, dayIndex) {
+    const hit = allGroups.find(function (group) { return groupKeyOf(group) === key; });
     if (!hit) return;
-    state.groupId = groupKeyOf(hit);
-    state.dayIndex = pickDayIndex(hit);
-    writeStored(STORE_GROUP, state.groupId);
-    pickerCode.textContent = state.groupId || '—';
+    const days = daysOf(hit);
+    state.groupId = key;
+    state.dayIndex = Number.isInteger(dayIndex) && dayIndex >= 0 && dayIndex < days.length
+      ? dayIndex
+      : pickDayIndex(hit);
+    state.browsing = key !== groupKeyOf(getCurrentTrip());
+    writeStored(STORE_GROUP, key);
     renderGroup(hit);
-    renderTripList(searchEl.value);
+    updateHeader();
   }
 
-  /* ---------- 事件绑定 ---------- */
+  function selectTreeGroup(key, dayIndex) {
+    selectGroup(key, dayIndex);
+    setView('overview');
+    closeTree();
+  }
+
+  function backToCurrent() {
+    const current = getCurrentTrip();
+    if (!current) {
+      openImportModal();
+      return;
+    }
+    selectGroup(groupKeyOf(current));
+    setView('overview');
+    closeTree();
+  }
+
+  /* ---------- 导入 / 事件绑定 ---------- */
+  function normalizeImportedGroup(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const meta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+    const code = String(meta.groupId || '').trim();
+    if (!code) return null;
+    const data = raw.data && typeof raw.data === 'object' ? raw.data : {};
+    return {
+      schemaVersion: raw.schemaVersion || (SCHEMA.version || 2),
+      meta: Object.assign({}, meta, { groupId: code }),
+      data: Object.assign({}, data, { dayPlans: Array.isArray(data.dayPlans) ? data.dayPlans : [] }),
+      attachments: Array.isArray(raw.attachments) ? raw.attachments : []
+    };
+  }
+
+  function extractGroupsFromParsed(parsed) {
+    let list = null;
+    if (Array.isArray(parsed)) list = parsed;
+    else if (parsed && Array.isArray(parsed.groups)) list = parsed.groups;
+    else if (parsed && parsed.meta) list = [parsed];
+    return (list || []).map(normalizeImportedGroup).filter(Boolean);
+  }
+
+  function showImportStatus(message, ok) {
+    const status = $('importStatus');
+    if (!status) return;
+    status.hidden = false;
+    status.textContent = message;
+    status.className = 'mail-hint ' + (ok ? 'is-ok' : 'is-err');
+  }
+
+  function openImportModal() {
+    const modal = $('importModal');
+    if (!modal) return;
+    const status = $('importStatus');
+    if (status) {
+      status.hidden = true;
+      status.textContent = '';
+      status.className = 'mail-hint';
+    }
+    modal.hidden = false;
+    const pick = $('importPickBtn');
+    if (pick) pick.focus();
+  }
+
+  function closeImportModal() {
+    const modal = $('importModal');
+    if (modal) modal.hidden = true;
+    const button = $('importHeaderBtn');
+    if (button) button.focus();
+  }
+
+  function importFilesFromFileList(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    let nextLocal = localGroups.slice();
+    const known = new Set(allGroups.map(groupKeyOf));
+    const importedKeys = new Set();
+    let added = 0;
+    let updated = 0;
+    const errors = [];
+    let pending = files.length;
+    let finished = false;
+
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (!added && !updated) {
+        showImportStatus(errors.length
+          ? '导入失败：' + errors.join('；')
+          : '没有可导入的团包。请选择包含团号的 JSON 文件。', false);
+        return;
+      }
+      try {
+        commitLocalGroups(nextLocal);
+      } catch (error) {
+        showImportStatus('保存失败：' + (error && error.message ? error.message : '本地存储不可用'), false);
+        return;
+      }
+
+      const current = getCurrentTrip();
+      let target = current;
+      if (!target) {
+        target = nextLocal.find(function (group) { return importedKeys.has(groupKeyOf(group)); }) || nextLocal[0] || null;
+      }
+      if (target) {
+        state.groupId = groupKeyOf(target);
+        state.dayIndex = pickDayIndex(target);
+        state.browsing = state.groupId !== groupKeyOf(getCurrentTrip());
+        writeStored(STORE_GROUP, state.groupId);
+        renderGroup(target);
+        updateHeader();
+        updateOverviewVisibility();
+        renderTree();
+      }
+
+      const parts = [];
+      if (added) parts.push('新建 ' + added);
+      if (updated) parts.push('更新 ' + updated);
+      let message = '已导入：' + parts.join('、') + '。';
+      if (errors.length) message += ' 失败：' + errors.join('；');
+      showImportStatus(message, !errors.length);
+    }
+
+    files.forEach(function (file) {
+      const reader = new FileReader();
+      reader.onload = function () {
+        try {
+          const parsed = JSON.parse(String(reader.result || ''));
+          const incoming = extractGroupsFromParsed(parsed);
+          if (!incoming.length) return;
+          incoming.forEach(function (group) {
+            const key = groupKeyOf(group);
+            if (known.has(key)) {
+              nextLocal = nextLocal.filter(function (existing) {
+                return groupKeyOf(existing) !== key;
+              });
+              nextLocal.push(group);
+              updated += 1;
+            } else {
+              nextLocal.push(group);
+              added += 1;
+            }
+            known.add(key);
+            importedKeys.add(key);
+          });
+        } catch (error) {
+          errors.push((file.name || '文件') + ': ' + (error && error.message ? error.message : '无效的 JSON'));
+        } finally {
+          pending -= 1;
+          if (pending === 0) finish();
+        }
+      };
+      reader.onerror = function () {
+        errors.push((file.name || '文件') + ' 读取失败');
+        pending -= 1;
+        if (pending === 0) finish();
+      };
+      reader.readAsText(file);
+    });
+  }
+
   const root = document.documentElement;
   const themeBtn = $('themeToggle');
   $('newTripBtn').addEventListener('click', function () {
@@ -1784,7 +2175,19 @@
     $('editorStatus').hidden = true;
     editorState.group = null;
     clearEditorError();
+    updateOverviewVisibility();
   });
+  $('expandEditorBtn').addEventListener('click', function () {
+    editorState.detailsOpen = !editorState.detailsOpen;
+    $('editorAdvanced').hidden = !editorState.detailsOpen;
+    $('expandEditorBtn').textContent = editorState.detailsOpen ? '收起更多信息' : '展开更多信息';
+  });
+  const codeInput = $('itineraryForm').elements.groupId;
+  if (codeInput) {
+    codeInput.addEventListener('input', function () {
+      editorState.codeTouched = Boolean(codeInput.value.trim());
+    });
+  }
   if (themeBtn) {
     themeBtn.addEventListener('click', function () {
       root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -1799,79 +2202,73 @@
   });
 
   const emptyNewBtn = $('emptyNewBtn');
-  const emptyImportBtn = $('emptyImportBtn');
-  const importFile = $('importFile');
   if (emptyNewBtn) emptyNewBtn.addEventListener('click', function () {
     showEditor(newBlankGroup(), true);
   });
-  if (emptyImportBtn && importFile) {
-    emptyImportBtn.addEventListener('click', function () { importFile.click(); });
-    importFile.addEventListener('change', function (e) {
-      const file = e.target && e.target.files && e.target.files[0];
-      if (file) importGroupsFromFile(file);
-    });
-  }
+  const emptyImportBtn = $('emptyImportBtn');
+  if (emptyImportBtn) emptyImportBtn.addEventListener('click', openImportModal);
 
   $('dayTabs').addEventListener('click', function (e) {
     const btn = e.target.closest('.day-tab');
     if (!btn) return;
     state.dayIndex = Number(btn.dataset.dayIndex) || 0;
-    renderGroup(currentGroup());
-  });
-
-  /* 操作清单：勾选后写回 localStorage['rollup.operations.<groupId>'] */
-  $('opsList').addEventListener('click', function (e) {
-    const row = e.target.closest('.todo');
-    if (!row) return;
     const group = currentGroup();
-    const ops = operationsOf(group);
-    const key = row.dataset.operationKey;
-    if (!(key in ops)) return;
-    ops[key] = !ops[key];
-    saveOperations(group, ops);
-    renderOperations(group);
-    renderKpi(group, daysOf(group), state.dayIndex);
+    if (group) renderGroup(group);
   });
 
-  function closeMenu() {
-    if (menuEl.hidden) return;
-    menuEl.hidden = true;
-    pickerEl.classList.remove('is-open');
-    pickerBtn.setAttribute('aria-expanded', 'false');
+  const structureBtn = $('structureBtn');
+  if (structureBtn) structureBtn.addEventListener('click', openTree);
+  const treeCloseBtn = $('treeCloseBtn');
+  if (treeCloseBtn) treeCloseBtn.addEventListener('click', closeTree);
+  const treeScrim = $('treeScrim');
+  if (treeScrim) treeScrim.addEventListener('click', closeTree);
+  const treeNewBtn = $('treeNewBtn');
+  if (treeNewBtn) treeNewBtn.addEventListener('click', function () {
+    closeTree();
+    showEditor(newBlankGroup(), true);
+  });
+  const treeImportBtn = $('treeImportBtn');
+  if (treeImportBtn) treeImportBtn.addEventListener('click', function () {
+    closeTree();
+    openImportModal();
+  });
+  const backCurrentBtn = $('backCurrentBtn');
+  if (backCurrentBtn) backCurrentBtn.addEventListener('click', backToCurrent);
+  const importHeaderBtn = $('importHeaderBtn');
+  if (importHeaderBtn) importHeaderBtn.addEventListener('click', openImportModal);
+
+  const importPickBtn = $('importPickBtn');
+  if (importPickBtn) importPickBtn.addEventListener('click', function () {
+    const input = $('importFileModal');
+    if (input) input.click();
+  });
+  const importBackBtn = $('importBackBtn');
+  if (importBackBtn) importBackBtn.addEventListener('click', closeImportModal);
+  const importCloseBtn = $('importCloseBtn');
+  if (importCloseBtn) importCloseBtn.addEventListener('click', closeImportModal);
+  const importFileModal = $('importFileModal');
+  if (importFileModal) {
+    importFileModal.addEventListener('change', function (e) {
+      importFilesFromFileList(e.target.files);
+      e.target.value = '';
+    });
+  }
+  const importModal = $('importModal');
+  if (importModal) {
+    importModal.addEventListener('click', function (e) {
+      if (e.target === importModal) closeImportModal();
+    });
   }
 
-  pickerBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    if (menuEl.hidden) {
-      menuEl.hidden = false;
-      pickerEl.classList.add('is-open');
-      pickerBtn.setAttribute('aria-expanded', 'true');
-      searchEl.value = '';
-      renderTripList('');
-      searchEl.focus();
-    } else {
-      closeMenu();
-    }
-  });
-
-  listEl.addEventListener('click', function (e) {
-    const item = e.target.closest('.trip-item');
-    if (!item) return;
-    selectGroup(item.dataset.tripKey);
-    closeMenu();
-  });
-
-  searchEl.addEventListener('input', function () { renderTripList(searchEl.value); });
-
-  document.addEventListener('click', function (e) {
-    if (!pickerEl.contains(e.target)) closeMenu();
-  });
-
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !menuEl.hidden) {
-      closeMenu();
-      pickerBtn.focus();
+    if (e.key !== 'Escape') return;
+    const scrim = $('treeScrim');
+    if (scrim && scrim.hidden === false) {
+      closeTree();
+      return;
     }
+    const modal = $('importModal');
+    if (modal && modal.hidden === false) closeImportModal();
   });
 
   function setView(name) {
@@ -1895,49 +2292,19 @@
     const titleEl = $('pageTitle');
     if (titleEl) titleEl.textContent = titles[view] || '当下团';
     const subEl = $('pageSub');
-    if (subEl && view === 'overview') {
-      subEl.textContent = allGroups.length ? ('当前团：' + (state.groupId || '—')) : '暂无已导入团包';
-    } else if (subEl) {
-      subEl.textContent = titles[view] || '';
-    }
+    if (subEl && view !== 'overview') subEl.textContent = titles[view] || '';
   }
 
   function updateOverviewVisibility() {
-    const has = allGroups.length > 0;
+    const current = getCurrentTrip();
+    const has = Boolean(current || state.browsing);
     const overviewContent = $('overviewContent');
     const emptyState = $('emptyState');
     if (overviewContent) overviewContent.hidden = !has;
     if (emptyState) emptyState.hidden = has;
     const editBtn = $('editTripBtn');
-    if (editBtn) editBtn.disabled = !has;
+    if (editBtn) editBtn.disabled = !(current || state.browsing);
     setView('overview');
-  }
-
-  function importGroupsFromFile(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function () {
-      try {
-        const parsed = JSON.parse(String(reader.result || ''));
-        const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.groups) ? parsed.groups : (parsed && parsed.meta ? [parsed] : []));
-        const current = readLocalGroups();
-        const existing = new Set(current.map(groupKeyOf));
-        const added = list.filter(function (group) {
-          return group && group.meta && group.meta.groupId && !existing.has(groupKeyOf(group));
-        });
-        if (!added.length) {
-          alert('没有可导入的新团包。');
-          return;
-        }
-        current.push.apply(current, added);
-        localStorage.setItem(STORE_LOCAL_GROUPS, JSON.stringify(current));
-        alert('已导入 ' + added.length + ' 个团包。');
-        window.location.reload();
-      } catch (e) {
-        alert('导入失败：' + (e && e.message ? e.message : '无效的 JSON'));
-      }
-    };
-    reader.readAsText(file);
   }
 
   /* ---------- 初始化 ---------- */
@@ -1952,11 +2319,16 @@
     document.title = 'Rollup · 若来 · 把行程卷起来，出发 · v' + APP_VERSION;
   }
 
-  renderTripList('');
-  if (allGroups.length) {
+  const currentTrip = getCurrentTrip();
+  if (currentTrip) {
+    state.groupId = groupKeyOf(currentTrip);
+    state.browsing = false;
     selectGroup(state.groupId);
-    updateOverviewVisibility();
   } else {
-    updateOverviewVisibility();
+    state.groupId = '';
+    state.browsing = false;
   }
+  renderTree();
+  updateHeader();
+  updateOverviewVisibility();
 })();
