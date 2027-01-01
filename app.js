@@ -157,7 +157,7 @@
 
 
   const state = { groupId: readStored(STORE_GROUP) || groupKeyOf(allGroups[0]), dayIndex: 0 };
-  const editorState = { group: null, originalKey: '', isNew: false };
+  const editorState = { group: null, originalKey: '', isNew: false, dayDetailsOpen: false };
 
   /* ---------- 小工具 ---------- */
   function $(id) { return document.getElementById(id); }
@@ -1473,20 +1473,46 @@
       head.className = 'editor-day-head';
       const title = document.createElement('b');
       title.textContent = '第 ' + (dayIndex + 1) + ' 天';
+
+      const dateWrap = document.createElement('div');
+      dateWrap.className = 'editor-day-date';
+      const date = document.createElement('input');
+      date.type = 'date';
+      date.value = parseISODate(day.date) || '';
+      date.dataset.dayField = 'date';
+      date.setAttribute('aria-label', '第 ' + (dayIndex + 1) + ' 天日期');
+      dateWrap.append(date);
+
+      const destination = editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' });
+      destination.querySelector('input').dataset.dayField = 'destination';
+      destination.querySelector('input').addEventListener('input', function () {
+        renderEditorRoute(editorState.group || group);
+      });
+
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'editor-day-toggle';
+      const more = document.createElement('div');
+      more.className = 'editor-day-more';
+      more.hidden = !editorState.dayDetailsOpen;
+      toggle.textContent = more.hidden ? '更多' : '收起';
+      toggle.addEventListener('click', function () {
+        more.hidden = !more.hidden;
+        toggle.textContent = more.hidden ? '更多' : '收起';
+      });
+
       const removeDay = document.createElement('button');
       removeDay.type = 'button';
       removeDay.className = 'btn';
       removeDay.dataset.editorAction = 'remove-day';
       removeDay.dataset.dayIndex = String(dayIndex);
-      removeDay.textContent = '删除这一天';
-      head.append(title, removeDay);
+      removeDay.textContent = '删除';
+      head.append(title, dateWrap, destination, toggle, removeDay);
+      card.append(head);
 
       const fields = document.createElement('div');
       fields.className = 'editor-day-fields';
-      const date = parseDay(day.date);
       fields.append(
-        editorField('日期', 'date', date ? date.iso : '', { type: 'date' }),
-        editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' }),
         editorField('游玩城市（逗号分隔）', 'places', listField(day.places), { list: 'datalist-attraction', wide: true }),
         editorField('景点（逗号分隔）', 'sites', listField(day.sites), { list: 'datalist-attraction', wide: true }),
         editorField('供应商（酒店/车辆/餐厅，逗号分隔）', 'suppliers', listField(day.supplierList), { list: 'datalist-supplier', wide: true }),
@@ -1513,9 +1539,81 @@
       addNode.textContent = '添加行程节点';
       dayActions.append(addNode);
 
-      card.append(head, fields, nodes, dayActions);
+      more.append(fields, nodes, dayActions);
+      card.append(more);
       host.append(card);
     });
+    renderEditorRoute(group);
+  }
+
+  function renderEditorRoute(group) {
+    const host = $('editorRoute');
+    if (!host) return;
+    host.textContent = '';
+    const days = daysOf(group);
+    if (!days.length) {
+      const empty = document.createElement('span');
+      empty.className = 'route-empty';
+      empty.textContent = '住宿路线：待定';
+      host.append(empty);
+      return;
+    }
+    const label = document.createElement('span');
+    label.className = 'route-label';
+    label.textContent = '住宿路线';
+    host.append(label);
+    days.forEach(function (day, index) {
+      const chip = document.createElement('span');
+      chip.className = 'route-chip';
+      chip.draggable = true;
+      chip.dataset.dayIndex = String(index);
+      chip.textContent = day.destination || ('第' + (index + 1) + '天');
+      chip.addEventListener('dragstart', function (event) {
+        event.dataTransfer.setData('text/plain', String(index));
+        chip.classList.add('is-dragging');
+      });
+      chip.addEventListener('dragend', function () {
+        chip.classList.remove('is-dragging');
+      });
+      chip.addEventListener('dragover', function (event) {
+        event.preventDefault();
+        chip.classList.add('is-drop-target');
+      });
+      chip.addEventListener('dragleave', function () {
+        chip.classList.remove('is-drop-target');
+      });
+      chip.addEventListener('drop', function (event) {
+        event.preventDefault();
+        chip.classList.remove('is-drop-target');
+        const from = Number(event.dataTransfer.getData('text/plain'));
+        reorderTripDays(from, index);
+      });
+      host.append(chip);
+      if (index < days.length - 1) {
+        const sep = document.createElement('span');
+        sep.className = 'route-sep';
+        sep.textContent = '→';
+        host.append(sep);
+      }
+    });
+  }
+
+  function reorderTripDays(from, to) {
+    const record = readEditorRecord();
+    const days = record.data.dayPlans;
+    if (!Array.isArray(days) || from < 0 || to < 0 || from >= days.length || to >= days.length || from === to) return;
+    const base = parseISODate(days[0].date) || todayISO();
+    const moved = days.splice(from, 1)[0];
+    days.splice(to, 0, moved);
+    days.forEach(function (day, index) {
+      day.index = index + 1;
+      const date = new Date(base + 'T00:00:00');
+      date.setDate(date.getDate() + index);
+      day.date = date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+      day.date = day.date.replace(/-/g, '');
+    });
+    editorState.group = record;
+    renderEditorDays(record);
   }
 
   function renderEditorNode(item, dayIndex, nodeIndex) {
