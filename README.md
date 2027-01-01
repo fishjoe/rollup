@@ -42,7 +42,11 @@ chmod +x deploy.sh
 
 ## 版本
 
-当前前端版本：`2.8.0`（见 `data/schema.js`）。修改本地脚本后同步更新 `index.html` 里 `?v=` 参数，避免浏览器缓存旧版。
+当前前端版本：`2.8.1`（见 `data/schema.js`）。修改本地脚本后同步更新 `index.html` 里 `?v=` 参数，避免浏览器缓存旧版。
+
+## 图标与添加到主屏
+
+应用图标由桌面 logo 生成：`assets/logo.png`（页面透明 logo）、`assets/apple-touch-icon.png`（iOS 180）、`assets/icon-192.png` / `icon-512.png`（PWA）及 `icon-maskable-512.png`（可裁切图标）。`manifest.webmanifest` 配置添加到主屏，主题色为黑。
 
 ## 数据说明
 

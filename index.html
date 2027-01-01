@@ -4,9 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rollup · 若来 · 把行程卷起来，出发</title>
-<link rel="icon" type="image/png" href="assets/favicon.png">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/logo.png">
-<link rel="apple-touch-icon" sizes="192x192" href="assets/logo.png">
+<meta name="theme-color" content="#000000">
+<link rel="icon" type="image/png" href="assets/favicon.png?v=2.8.1">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.8.1">
+<link rel="apple-touch-icon" sizes="192x192" href="assets/icon-192.png?v=2.8.1">
+<link rel="manifest" href="manifest.webmanifest?v=2.8.1">
 <style>
 /* ============ 设计令牌 ============ */
 :root{
@@ -85,7 +87,7 @@ button{font:inherit}
 
 /* 品牌 */
 .brand{display:flex;align-items:center;gap:10px;flex:0 0 auto;text-decoration:none}
-/* 品牌 logo 图来自 assets/logo.png（由 Rollup\\Logo.PNG 经 tools\\make-logo.ps1 圆形裁切 + 透明底） */
+/* 品牌 logo 图来自桌面无标题图（1024×1024 黑底黄标记）经透明化生成；图标另有 apple-touch-icon 与 manifest */
 .brand-mark{
   width:34px;height:34px;flex:0 0 34px;border-radius:50%;
   overflow:hidden;display:block;
@@ -690,7 +692,7 @@ button{font:inherit}
 
     <a class="brand" href="#">
       <div class="brand-mark">
-        <img src="assets/logo.png" alt="Rollup" width="34" height="34">
+        <img src="assets/logo.png?v=2.8.1" alt="Rollup" width="34" height="34">
       </div>
       <span class="brand-name">
         Rollup
@@ -1158,10 +1160,10 @@ button{font:inherit}
 
 </main>
 
-<script src="data/gmail-config.js?v=2.8.0"></script>
-<script src="data/schema.js?v=2.8.0"></script>
-<script src="data/groups.js?v=2.8.0"></script>
-<script src="data/trips.js?v=2.8.0"></script>
-<script src="app.js?v=2.8.0"></script>
+<script src="data/gmail-config.js?v=2.8.1"></script>
+<script src="data/schema.js?v=2.8.1"></script>
+<script src="data/groups.js?v=2.8.1"></script>
+<script src="data/trips.js?v=2.8.1"></script>
+<script src="app.js?v=2.8.1"></script>
 </body>
 </html>
