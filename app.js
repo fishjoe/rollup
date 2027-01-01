@@ -77,8 +77,8 @@
     }
     localityOptions.forEach(function (x) {
       const o = document.createElement('option');
-      o.value = placeLabel(x);
-      o.label = placeLabel(x);
+      o.value = x.name || '';
+      o.label = x.name || '';
       localities.append(o);
     });
     placeOptions.filter(function (x) {
@@ -1481,7 +1481,7 @@
       date.textContent = parseISODate(day.date) || '待定';
       dateWrap.append(date);
 
-      const destination = editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' });
+      const destination = editorField('Accommodation', 'destination', day.destination || '', { list: 'datalist-locality' });
       destination.querySelector('input').dataset.dayField = 'destination';
       destination.querySelector('input').addEventListener('input', function () {
         renderEditorRoute(editorState.group || group);
