@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rollup · 若来 · 把行程卷起来，出发</title>
 <meta name="theme-color" content="#000000">
+<title>Rollup · 若来 · 把行程卷起来，出发</title>
 <link rel="icon" type="image/png" href="assets/favicon.png?v=2.8.3">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.8.3">
 <link rel="apple-touch-icon" sizes="192x192" href="assets/icon-192.png?v=2.8.3">
@@ -683,121 +683,14 @@ button{font:inherit}
   .table{min-width:640px}
 }
 
-/* ============ 团结构 / 导入 / 新建向导 ============ */
-.header-current-code{
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-  font-size:11.5px;color:var(--muted);max-width:170px;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap;
-}
-.tree-scrim{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.45)}
-.tree-scrim[hidden]{display:none}
-.tree-drawer{
-  position:fixed;top:var(--header-h);left:0;bottom:0;z-index:80;
-  width:min(360px,92vw);display:flex;flex-direction:column;gap:14px;
-  padding:16px;background:var(--panel);border-right:1px solid var(--border);
-  box-shadow:18px 0 40px -30px rgba(0,0,0,.8);
-  transform:translateX(-103%);transition:transform .22s ease;overflow-y:auto;
-}
-body.tree-open .tree-drawer{transform:translateX(0)}
-.tree-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.tree-head strong{font-size:15px}
-.tree-head small{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
-.tree-current{
-  border:1px solid var(--border);border-radius:12px;padding:12px;
-  background:var(--bg);display:flex;flex-direction:column;gap:8px;
-}
-.tree-kicker{font-size:11px;color:var(--muted);letter-spacing:.08em}
-.tree-current-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:18px;font-weight:700;word-break:break-all}
-.tree-current-meta{font-size:12px;color:var(--muted)}
-.tree-current-actions{display:flex;gap:8px;flex-wrap:wrap}
-.tree-group{margin-top:4px}
-.tree-group-head{
-  width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:7px 2px;border:0;background:transparent;color:var(--muted);
-  font:inherit;font-size:11.5px;font-weight:600;text-align:left;cursor:pointer;
-}
-.tree-group-head:hover{color:var(--text)}
-.tree-group-head .tree-count{font-weight:500}
-.tree-nodes{display:flex;flex-direction:column;gap:2px}
-.tree-trip-row{display:flex;align-items:flex-start;gap:2px}
-.tree-caret{
-  width:22px;height:30px;flex:0 0 22px;border:0;background:transparent;
-  color:var(--muted);cursor:pointer;font-size:12px;line-height:1;
-}
-.tree-caret:hover{color:var(--text)}
-.tree-trip{
-  flex:1;min-width:0;text-align:left;border:1px solid transparent;background:transparent;
-  border-radius:8px;padding:6px 8px;color:var(--text);cursor:pointer;
-}
-.tree-trip:hover{background:var(--hover)}
-.tree-trip.is-current{border-color:var(--accent);background:var(--accent-soft)}
-.tree-trip-top{display:flex;align-items:center;gap:6px;min-width:0}
-.tree-trip-code{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700}
-.tree-trip-title{min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tree-trip-meta{margin-top:2px;font-size:11px;color:var(--muted)}
-.tree-children{
-  margin:2px 0 6px 14px;padding-left:8px;border-left:1px solid var(--border);
-  display:flex;flex-direction:column;gap:2px;
-}
-.tree-day{
-  display:flex;align-items:center;gap:8px;width:100%;text-align:left;
-  border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;
-  padding:5px 8px;border-radius:7px;cursor:pointer;
-}
-.tree-day:hover{background:var(--hover);color:var(--text)}
-.tree-day b{color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
-.tree-empty{font-size:12px;color:var(--muted);padding:8px 2px}
-.tree-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:14px;border-top:1px solid var(--border)}
-.tree-foot .btn{flex:1 1 auto;justify-content:center}
-.tree-section{margin-top:6px}
-.tree-nodes[hidden]{display:none}
-.tree-current-actions{display:flex;gap:8px;flex-wrap:wrap}
-
 .modal{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.45)}
 .modal[hidden]{display:none}
-.modal-card{
-  width:min(520px,100%);max-height:90vh;overflow:auto;background:var(--panel);
-  border:1px solid var(--border);border-radius:16px;padding:20px;
-  box-shadow:var(--shadow);display:flex;flex-direction:column;gap:14px;
-}
+.modal-card{width:min(520px,100%);max-height:90vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:14px}
 .modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .modal-head h3{font-size:17px}
 .import-copy{margin:0;font-size:13px;color:var(--muted)}
 .import-actions{display:flex;gap:10px;flex-wrap:wrap}
 #importStatus{margin:0;font-size:12.5px}
-
-.editor-new-bar{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px}
-.editor-code-field{flex:1 1 280px}
-.editor-new-meta{flex:1 1 260px;display:flex;flex-direction:column;gap:8px}
-.editor-new-meta p{margin:0;font-size:11.5px;color:var(--muted)}
-.editor-new-meta .btn{align-self:flex-start}
-#editorAdvanced[hidden]{display:none}
-.editor-day-head{flex-wrap:wrap}
-.editor-day-date{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}
-.editor-day-date input{
-  width:160px;padding:6px 8px;font:inherit;font-size:12.5px;color:var(--text);
-  background:var(--bg);border:1px solid var(--border);border-radius:8px;
-}
-.editor-day-toggle{
-  flex:0 0 auto;border:1px solid var(--border);background:var(--panel);
-  color:var(--muted);border-radius:8px;padding:5px 9px;font:inherit;font-size:11.5px;cursor:pointer;
-}
-.editor-day-toggle:hover{color:var(--text)}
-.editor-day-more{margin-top:10px}
-.editor-day-more[hidden]{display:none}
-.editor-day-more .editor-day-fields{margin-bottom:10px}
-
-@media (min-width:1101px){
-  .tree-drawer{transform:none;box-shadow:none;width:330px}
-  .tree-scrim{display:none}
-  .content{margin-left:350px;max-width:none}
-}
-@media (max-width:760px){
-  .header-current-code{max-width:110px}
-  .editor-new-meta{width:100%}
-  .editor-new-meta .btn{align-self:stretch}
-}
-
 </style>
 </head>
 <body>
@@ -871,7 +764,12 @@ body.tree-open .tree-drawer{transform:translateX(0)}
         <span>财务</span>
       </a>
 
-
+      <a class="nav-link" href="#" data-view="reports">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 5h16M4 12h10M4 19h13"/>
+        </svg>
+        <span>报表</span>
+      </a>
 
       <a class="nav-link" href="#" data-view="data">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -922,26 +820,6 @@ body.tree-open .tree-drawer{transform:translateX(0)}
   </div>
 </header>
 
-<!-- ============ 团结构抽屉 ============ -->
-<div class="tree-scrim" id="treeScrim" hidden></div>
-<aside class="tree-drawer" id="treeDrawer" aria-label="团结构">
-  <div class="tree-head">
-    <div>
-      <strong>团结构</strong>
-      <small id="treeSub">当前 / 未来 / 历史</small>
-    </div>
-    <button class="icon-btn" id="treeCloseBtn" type="button" aria-label="返回">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
-  </div>
-  <div id="treeCurrent" class="tree-current"></div>
-  <div id="treeNodes" class="tree-nodes"></div>
-  <div class="tree-foot">
-    <button class="btn btn-primary" id="treeNewBtn" type="button">新建团</button>
-    <button class="btn" id="treeImportBtn" type="button">导入团包</button>
-  </div>
-</aside>
-
 <!-- ============ 导入弹窗 ============ -->
 <div class="modal" id="importModal" hidden>
   <div class="modal-card import-card" role="dialog" aria-modal="true" aria-labelledby="importTitle">
@@ -972,20 +850,43 @@ body.tree-open .tree-drawer{transform:translateX(0)}
     </div>
     <div class="page-actions">
 
-      <!-- 快速入口 -->
-      <button class="btn" id="structureBtn" type="button">
+      <!-- 选团 -->
+      <div class="trip-picker" id="tripPicker">
+        <button class="btn trip-picker-btn" id="tripPickerBtn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>
+          </svg>
+          <span class="trip-picker-tag">当前团</span>
+          <b id="tripPickerCode">—</b>
+          <svg class="trip-picker-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
+
+        <div class="trip-menu" id="tripMenu" hidden>
+          <div class="trip-menu-head">
+            <span>团包列表</span>
+            <small id="tripMenuCount"></small>
+          </div>
+          <div class="trip-menu-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>
+            </svg>
+            <input type="text" id="tripMenuSearch" placeholder="搜索团号 / 主题…" autocomplete="off">
+          </div>
+          <ul class="trip-list" id="tripList" role="listbox" aria-label="团包列表"></ul>
+          <p class="trip-menu-empty" id="tripMenuEmpty" hidden>没有匹配的团</p>
+          <p class="trip-menu-foot" id="tripMenuFoot"></p>
+        </div>
+      </div>
+
+      <button class="btn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 6h7l2 2h9"/><path d="M3 12h5l2 2h9"/><path d="M3 18h4"/>
-          <circle cx="13" cy="10" r="1.4"/><circle cx="14" cy="16" r="1.4"/>
+          <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/>
         </svg>
-        团结构
-        <span class="header-current-code" id="headerCurrentCode">—</span>
+        导出名单
       </button>
-      <button class="btn" id="backCurrentBtn" type="button" hidden>返回当下团</button>
       <button class="btn" id="importHeaderBtn" type="button">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>
-        </svg>
         导入团包
       </button>
       <button class="btn" id="editTripBtn" type="button" disabled>
@@ -997,7 +898,6 @@ body.tree-open .tree-drawer{transform:translateX(0)}
         </svg>
         新建行程
       </button>
-    </div>
     </div>
   </div>
 
@@ -1072,6 +972,7 @@ body.tree-open .tree-drawer{transform:translateX(0)}
         <button class="btn btn-primary" id="emptyNewBtn" type="button">新建行程</button>
         <button class="btn" id="emptyImportBtn" type="button">导入团包</button>
       </div>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
     </div>
   </div>
 
@@ -1085,42 +986,32 @@ body.tree-open .tree-drawer{transform:translateX(0)}
         </div>
       </div>
       <form id="itineraryForm">
-        <div class="editor-new-bar">
-          <label class="mail-field editor-code-field">
+        <div class="editor-trip-fields">
+          <label class="mail-field">
             <span>团号</span>
-            <input type="text" name="groupId" maxlength="80" autocomplete="off" placeholder="PTAyyyyMMdd">
+            <input type="text" name="groupId" maxlength="80" autocomplete="off">
           </label>
-          <div class="editor-new-meta">
-            <p id="codeHint">未填团号时，自动使用 PTA + 第一天日期</p>
-            <button type="button" class="btn" id="expandEditorBtn">展开更多信息</button>
-          </div>
+          <label class="mail-field">
+            <span>组团社</span>
+            <input type="text" name="travelAgency" maxlength="160" autocomplete="organization">
+          </label>
+          <label class="mail-field">
+            <span>领队</span>
+            <input type="text" name="guestTourLeader" maxlength="120" autocomplete="off">
+          </label>
+          <label class="mail-field mail-field-sm">
+            <span>成人</span>
+            <input type="number" name="adults" min="0" step="1">
+          </label>
+          <label class="mail-field mail-field-sm">
+            <span>儿童</span>
+            <input type="number" name="children" min="0" step="1">
+          </label>
+          <label class="mail-field mail-field-sm">
+            <span>婴儿</span>
+            <input type="number" name="infant" min="0" step="1">
+          </label>
         </div>
-
-        <div id="editorAdvanced" hidden>
-          <div class="editor-trip-fields">
-            <label class="mail-field">
-              <span>组团社</span>
-              <input type="text" name="travelAgency" maxlength="160" autocomplete="organization">
-            </label>
-            <label class="mail-field">
-              <span>领队</span>
-              <input type="text" name="guestTourLeader" maxlength="120" autocomplete="off">
-            </label>
-            <label class="mail-field mail-field-sm">
-              <span>成人</span>
-              <input type="number" name="adults" min="0" step="1">
-            </label>
-            <label class="mail-field mail-field-sm">
-              <span>儿童</span>
-              <input type="number" name="children" min="0" step="1">
-            </label>
-            <label class="mail-field mail-field-sm">
-              <span>婴儿</span>
-              <input type="number" name="infant" min="0" step="1">
-            </label>
-          </div>
-        </div>
-
         <div id="editorDays"></div>
         <div class="editor-actions">
           <button class="btn" type="button" id="addDayBtn">添加一天</button>
@@ -1222,6 +1113,20 @@ body.tree-open .tree-drawer{transform:translateX(0)}
     </div>
   </div>
 
+  <!-- 报表视图 -->
+  <div class="view" data-view="reports">
+    <div class="view-grid one">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>操作清单</h3>
+            <p class="card-sub" id="opsSub">—</p>
+          </div>
+        </div>
+        <div class="todo-list" id="opsList"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- 资料视图 -->
   <div class="view" data-view="data">
