@@ -1,6 +1,6 @@
 /* 应用版本号：每次改动都要递增（SemVer），并同步更新 index.html 里本地脚本的 ?v= 参数。
  * 页头徽章与浏览器标签标题都会显示它 —— 用来确认线上是否已经刷新。 */
-window.ROLLUP_VERSION = '2.8.1';
+window.ROLLUP_VERSION = '2.8.2';
 
 /* 行迹 Rollup · 团包记录（groupRecord）数据模板 —— 单一事实来源
  *
