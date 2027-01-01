@@ -891,6 +891,40 @@
     });
   }
 
+  function renderGuide(group) {
+    const a = (group && group.data && group.data.assignments) ? group.data.assignments : {};
+    const host = $('guideBody');
+    const sub = $('guideSub');
+    host.textContent = '';
+    const rows = [];
+    if (a.guide || group.data.guestTourLeader) rows.push(['导游', a.guide || group.data.guestTourLeader || '未安排']);
+    if (a.driver) rows.push(['司机', a.driver]);
+    if (a.coach) rows.push(['车辆', a.coach]);
+    if (a.leader) rows.push(['领队', a.leader]);
+    if (a.travelAgency) rows.push(['组团社', a.travelAgency]);
+    if (a.segmentName) rows.push(['派团段', a.segmentName]);
+    if (a.start && (a.start.date || a.start.location)) rows.push(['开始', [a.start.date, a.start.location].filter(Boolean).join(' / ')]);
+    if (a.end && (a.end.date || a.end.location)) rows.push(['结束', [a.end.date, a.end.location].filter(Boolean).join(' / ')]);
+    if (a.chargeRule && (a.chargeRule.serviceFee || a.chargeRule.tip)) rows.push(['费用规则', [a.chargeRule.serviceFee, a.chargeRule.tip].filter(Boolean).join(' · ')]);
+    if (a.notes && Array.isArray(a.notes) && a.notes.length) rows.push(['备注', a.notes.join('；')]);
+    if (a.status) rows.push(['派团状态', a.status]);
+    sub.textContent = a.segmentName ? (a.segmentName + ' · ' + (a.status || '未派团')) : '派团与导游车辆安排';
+    if (!rows.length) {
+      host.append(emptyBox('data.assignments', '暂无导游 / 派团安排'));
+      return;
+    }
+    rows.forEach(function (row) {
+      const el = document.createElement('div');
+      el.className = 'kv-row';
+      const k = document.createElement('span');
+      k.textContent = row[0];
+      const v = document.createElement('span');
+      v.textContent = row[1];
+      el.append(k, v);
+      host.append(el);
+    });
+  }
+
   /* ---------- Gmail API：浏览器内只读 OAuth，不经过本机桥 ---------- */
   const GMAIL_CLIENT_ID = (window.ROLLUP_GMAIL_CONFIG || {}).clientId || '';
   const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -1361,6 +1395,7 @@
     renderGuests(group);
     renderFees(group);
     renderOperations(group);
+    renderGuide(group);
   }
 
   function cloneRecord(record) {
@@ -1507,6 +1542,7 @@
   }
 
   function showEditor(group, isNew) {
+    setView('itinerary');
     editorState.group = cloneRecord(group);
     editorState.originalKey = isNew ? '' : groupKeyOf(group);
     editorState.isNew = Boolean(isNew);
@@ -1521,7 +1557,10 @@
     $('editorStatus').hidden = true;
     clearEditorError();
     renderEditorDays(group);
-    $('editorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const editorCard = $('editorCard');
+    if (editorCard && editorCard.scrollIntoView) {
+      editorCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   function clearEditorError() {
@@ -1664,6 +1703,7 @@
     $('editorStatus').textContent = '行程已保存在此浏览器。当前仅本机可见，尚未同步 Supabase。';
     editorState.group = null;
     selectGroup(key);
+    updateOverviewVisibility();
   }
 
   function entryOf(group) {
@@ -1754,10 +1794,23 @@
   document.querySelectorAll('#mainnav .nav-link').forEach(function (link) {
     link.addEventListener('click', function (e) {
       e.preventDefault();
-      document.querySelectorAll('#mainnav .nav-link').forEach(function (l) { l.classList.remove('is-active'); });
-      link.classList.add('is-active');
+      setView(link.dataset.view || 'overview');
     });
   });
+
+  const emptyNewBtn = $('emptyNewBtn');
+  const emptyImportBtn = $('emptyImportBtn');
+  const importFile = $('importFile');
+  if (emptyNewBtn) emptyNewBtn.addEventListener('click', function () {
+    showEditor(newBlankGroup(), true);
+  });
+  if (emptyImportBtn && importFile) {
+    emptyImportBtn.addEventListener('click', function () { importFile.click(); });
+    importFile.addEventListener('change', function (e) {
+      const file = e.target && e.target.files && e.target.files[0];
+      if (file) importGroupsFromFile(file);
+    });
+  }
 
   $('dayTabs').addEventListener('click', function (e) {
     const btn = e.target.closest('.day-tab');
@@ -1821,6 +1874,72 @@
     }
   });
 
+  function setView(name) {
+    const view = name || 'overview';
+    document.querySelectorAll('#mainnav .nav-link').forEach(function (link) {
+      link.classList.toggle('is-active', link.dataset.view === view);
+    });
+    document.querySelectorAll('.view').forEach(function (el) {
+      el.classList.toggle('view-active', el.dataset.view === view);
+    });
+    const titles = {
+      overview: '当下团',
+      itinerary: '行程',
+      team: '团队',
+      guide: '导游',
+      resources: '资源',
+      finance: '财务',
+      reports: '报表',
+      data: '资料'
+    };
+    const titleEl = $('pageTitle');
+    if (titleEl) titleEl.textContent = titles[view] || '当下团';
+    const subEl = $('pageSub');
+    if (subEl && view === 'overview') {
+      subEl.textContent = allGroups.length ? ('当前团：' + (state.groupId || '—')) : '暂无已导入团包';
+    } else if (subEl) {
+      subEl.textContent = titles[view] || '';
+    }
+  }
+
+  function updateOverviewVisibility() {
+    const has = allGroups.length > 0;
+    const overviewContent = $('overviewContent');
+    const emptyState = $('emptyState');
+    if (overviewContent) overviewContent.hidden = !has;
+    if (emptyState) emptyState.hidden = has;
+    const editBtn = $('editTripBtn');
+    if (editBtn) editBtn.disabled = !has;
+    setView('overview');
+  }
+
+  function importGroupsFromFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.groups) ? parsed.groups : (parsed && parsed.meta ? [parsed] : []));
+        const current = readLocalGroups();
+        const existing = new Set(current.map(groupKeyOf));
+        const added = list.filter(function (group) {
+          return group && group.meta && group.meta.groupId && !existing.has(groupKeyOf(group));
+        });
+        if (!added.length) {
+          alert('没有可导入的新团包。');
+          return;
+        }
+        current.push.apply(current, added);
+        localStorage.setItem(STORE_LOCAL_GROUPS, JSON.stringify(current));
+        alert('已导入 ' + added.length + ' 个团包。');
+        window.location.reload();
+      } catch (e) {
+        alert('导入失败：' + (e && e.message ? e.message : '无效的 JSON'));
+      }
+    };
+    reader.readAsText(file);
+  }
+
   /* ---------- 初始化 ---------- */
   /* 版本号：页头徽章 + 标签标题，用来确认线上是否已刷新（值来自 data/schema.js） */
   const APP_VERSION = window.ROLLUP_VERSION || '';
@@ -1836,8 +1955,8 @@
   renderTripList('');
   if (allGroups.length) {
     selectGroup(state.groupId);
+    updateOverviewVisibility();
   } else {
-    $('editTripBtn').disabled = true;
-    $('kpiGrid').append(emptyBox('window.ROLLUP_GROUPS', '未加载到 data/groups.js'));
+    updateOverviewVisibility();
   }
 })();
