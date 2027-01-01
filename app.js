@@ -1476,11 +1476,9 @@
 
       const dateWrap = document.createElement('div');
       dateWrap.className = 'editor-day-date';
-      const date = document.createElement('input');
-      date.type = 'date';
-      date.value = parseISODate(day.date) || '';
-      date.dataset.dayField = 'date';
-      date.setAttribute('aria-label', '第 ' + (dayIndex + 1) + ' 天日期');
+      const date = document.createElement('span');
+      date.className = 'editor-day-date-value';
+      date.textContent = parseISODate(day.date) || '待定';
       dateWrap.append(date);
 
       const destination = editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' });
@@ -1714,9 +1712,10 @@
         const text = row.querySelector('[data-node-field="text"]').value.trim();
         return { time: time, text: text };
       }).filter(function (item) { return item.time || item.text; });
+      const dateValue = fields.date ? fields.date.replace(/-/g, '') : String(prior.date || '');
       return Object.assign({}, prior, {
         index: index + 1,
-        date: fields.date ? fields.date.replace(/-/g, '') : '',
+        date: dateValue,
         destination: fields.destination.trim(),
         places: splitList(fields.places),
         sites: splitList(fields.sites),
