@@ -4,7 +4,9 @@ set -euo pipefail
 REPO="fishjoe/rollup"
 OLD_REPO="fishjoe/tripflow"
 BRANCH="main"
-URL="https://fishjoe.github.io/${REPO}/"
+OWNER="${REPO%%/*}"
+REPO_NAME="${REPO##*/}"
+URL="https://${OWNER}.github.io/${REPO_NAME}/"
 
 command -v gh >/dev/null 2>&1 || { echo "GitHub CLI (gh) not found. Install it first."; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "Not logged into GitHub. Run: gh auth login"; exit 1; }
