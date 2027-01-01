@@ -32,16 +32,19 @@ gh api -X PUT "repos/${REPO}/pages" \
   -f 'source[branch]='"${BRANCH}" \
   -f 'source[path]=/' >/dev/null 2>&1 || true
 
+PAGE_FILE="$(mktemp)"
+trap 'rm -f "$PAGE_FILE"' EXIT
+
 echo "Waiting for ${URL}..."
 for _ in $(seq 1 30); do
-  if curl -fsSL "$URL" | grep -q 'Rollup'; then
+  if curl -fsSL "$URL" -o "$PAGE_FILE" 2>/dev/null && grep -q 'Rollup' "$PAGE_FILE"; then
     echo "Deployed: ${URL}"
     break
   fi
   sleep 2
 done
 
-if ! curl -fsSL "$URL" | grep -q 'Rollup'; then
+if ! grep -q 'Rollup' "$PAGE_FILE" 2>/dev/null; then
   echo "Deployment verification failed; ${OLD_REPO} was not deleted." >&2
   exit 1
 fi
