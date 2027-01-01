@@ -1,0 +1,1839 @@
+/* 若来 · 交互 + 模板驱动渲染
+ *
+ * 数据来源（全部走 <script> 全局变量，file:// 直接可用）：
+ *   data/schema.js  window.ROLLUP_SCHEMA  团包模板（字段 / 枚举 / 中文名）
+ *   data/groups.js  window.ROLLUP_GROUPS  团包记录（groupRecord 结构）
+ *   data/trips.js   window.ROLLUP_TRIPS   团包邮件（可自动转成占位 groupRecord）
+ *
+ * 渲染原则：只读模板字段，字段缺失就显示「待解析」空态，不再写死示例文案。
+ */
+(function () {
+  'use strict';
+
+  const SCHEMA = window.ROLLUP_SCHEMA || {};
+  const STATUS = SCHEMA.statusChoices || [];
+  const OPS = SCHEMA.operationKeys || [];
+  const KINDS = SCHEMA.attachmentKinds || {};
+  const SOURCES = SCHEMA.sourceLabels || {};
+  const PACKAGE_FIELDS = SCHEMA.packageFields || [];
+
+  const SUPABASE_URL = 'https://yyhhhtfoxazwurdatrrq.supabase.co';
+  const SUPABASE_ANON_KEY = 'sb_publishable_BqphysntD1a3PJb1rUz6LA_MhT32d0z';
+  let localityOptions = [];
+  let placeOptions = [];
+  let placeOptionsLoaded = false;
+
+  async function rest(table, query) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${query}`, {
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
+    });
+    if (!res.ok) throw new Error(`${table}: ${res.status}`);
+    return res.json();
+  }
+
+  async function loadPlaceOptions() {
+    if (placeOptionsLoaded) return;
+    const [localities, places] = await Promise.all([
+      rest('localities', 'select=locality_id,name,name_zh&order=name'),
+      rest('places', 'select=place_id,name,name_zh,is_supplier&order=name')
+    ]);
+    localityOptions = localities || [];
+    placeOptions = places || [];
+    placeOptionsLoaded = true;
+  }
+
+  function ensureDatalists() {
+    let host = $('datalists');
+    if (host) return host;
+    host = document.createElement('div');
+    host.id = 'datalists';
+    host.hidden = true;
+    const localities = document.createElement('datalist');
+    localities.id = 'datalist-locality';
+    const attractions = document.createElement('datalist');
+    attractions.id = 'datalist-attraction';
+    const suppliers = document.createElement('datalist');
+    suppliers.id = 'datalist-supplier';
+    host.append(localities, attractions, suppliers);
+    $('editorDays').before(host);
+    return host;
+  }
+
+  async function refreshPlaceDatalists() {
+    ensureDatalists();
+    const localities = $('datalist-locality');
+    const attractions = $('datalist-attraction');
+    const suppliers = $('datalist-supplier');
+    localities.textContent = '';
+    attractions.textContent = '';
+    suppliers.textContent = '';
+    try {
+      await loadPlaceOptions();
+    } catch (e) {
+      return;
+    }
+    localityOptions.forEach(function (x) {
+      const o = document.createElement('option');
+      o.value = x.name;
+      o.label = x.name;
+      localities.append(o);
+    });
+    placeOptions.filter(function (x) {
+      return Array.isArray(x.types) && x.types.indexOf('tourist_attraction') >= 0;
+    }).forEach(function (x) {
+      const o = document.createElement('option');
+      o.value = x.name;
+      o.label = x.name;
+      attractions.append(o);
+    });
+    placeOptions.filter(function (x) {
+      return Boolean(x.is_supplier);
+    }).forEach(function (x) {
+      const o = document.createElement('option');
+      o.value = x.name;
+      o.label = x.name;
+      suppliers.append(o);
+    });
+  }
+
+  const STORE_GROUP = 'rollup.currentGroup';
+  const STORE_OPS = 'rollup.operations.';
+  const STORE_LOCAL_GROUPS = 'rollup.localGroups';
+
+  const storedGroups = (window.ROLLUP_GROUPS && Array.isArray(window.ROLLUP_GROUPS.groups))
+    ? window.ROLLUP_GROUPS.groups.slice() : [];
+  const mailTrips = (window.ROLLUP_TRIPS && Array.isArray(window.ROLLUP_TRIPS.trips))
+    ? window.ROLLUP_TRIPS.trips : [];
+  const localGroups = readLocalGroups();
+
+  /* ---------- 团包邮件 → 占位 groupRecord（除 meta / attachments 外全空） ---------- */
+  function fromMailTrip(trip) {
+    return {
+      schemaVersion: (SCHEMA.version || 2),
+      meta: {
+        groupId: trip.code,
+        status: 'lead',
+        source: 'email',
+        receivedTime: trip.mailDate || '',
+        latestUpdate: '',
+        mailCount: Number(trip.mailCount) || 0
+      },
+      data: { dayPlans: [], guestsDetail: [], invoiceItems: [], operations: {}, _mailSubject: trip.subject || '' },
+      attachments: (trip.attachments || []).map(function (f) {
+        return { name: f.name, size: f.size, kind: kindOf(f.name) };
+      }),
+      _mail: true
+    };
+  }
+
+  const allGroups = storedGroups.concat(
+    localGroups.filter(function (g) {
+      return !storedGroups.some(function (item) { return groupKeyOf(item) === groupKeyOf(g); });
+    }),
+    mailTrips
+      .filter(function (t) {
+        return !storedGroups.concat(localGroups).some(function (g) { return g.meta && g.meta.groupId === t.code; });
+      })
+      .map(fromMailTrip)
+  );
+
+  const state = { groupId: readStored(STORE_GROUP) || groupKeyOf(allGroups[0]), dayIndex: 0 };
+  const editorState = { group: null, originalKey: '', isNew: false };
+
+  /* ---------- 小工具 ---------- */
+  function $(id) { return document.getElementById(id); }
+  function groupKeyOf(group) { return group && group.meta ? String(group.meta.groupId || '') : ''; }
+  function readStored(key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } }
+  function writeStored(key, val) { try { localStorage.setItem(key, val); } catch (e) { /* 隐私模式忽略 */ } }
+  function readLocalGroups() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORE_LOCAL_GROUPS) || '[]');
+      return Array.isArray(saved) ? saved.filter(function (group) {
+        return group && group.meta && group.data && group.meta.groupId;
+      }) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function currentGroup() {
+    return allGroups.find(function (g) { return groupKeyOf(g) === state.groupId; }) || allGroups[0];
+  }
+
+  /* 附件类型：优先用数据里的 kind，缺失时按文件名猜 */
+  function kindOf(name) {
+    const s = String(name || '');
+    if (/itinerary|行程/i.test(s)) return 'itinerary';
+    if (/voucher|凭/i.test(s)) return 'voucher';
+    if (/welcome|接机牌|举牌/i.test(s)) return 'welcome';
+    if (/分房|rooming|roomlist/i.test(s)) return 'rooming';
+    if (/报销|invoice|发票/i.test(s)) return 'invoice';
+    if (/意见|feedback/i.test(s)) return 'feedback';
+    if (/ticket|门票|确认|confirmation/i.test(s)) return 'ticket';
+    return 'other';
+  }
+
+  function statusOf(key) {
+    const hit = STATUS.find(function (s) { return s.key === key; });
+    return hit || { key: key || '', label: key ? String(key) : '未标注', tone: 'gray' };
+  }
+
+  /* yyyyMMdd → { md:'06.15', long:'2024 年 6 月 15 日', iso:'2024-06-15' } */
+  function parseDay(v) {
+    const s = String(v || '').replace(/\D/g, '');
+    if (s.length < 8) return null;
+    const y = s.slice(0, 4), m = s.slice(4, 6), d = s.slice(6, 8);
+    return { md: m + '.' + d, long: y + ' 年 ' + Number(m) + ' 月 ' + Number(d) + ' 日', iso: y + '-' + m + '-' + d };
+  }
+
+  /* HHMM → '07:30'，非 4 位数字一律显示「待定」 */
+  function parseTime(v) {
+    const s = String(v || '').replace(/\D/g, '');
+    return s.length === 4 ? s.slice(0, 2) + ':' + s.slice(2) : '';
+  }
+
+  function parseISO(v) {
+    const s = String(v || '');
+    return s.length >= 16 ? s.slice(0, 10) + ' ' + s.slice(11, 16) : (s || '');
+  }
+
+  function money(n) {
+    const v = Number(n) || 0;
+    return '¥' + v.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  }
+
+  function maskDoc(v) {
+    const s = String(v || '');
+    if (s.length <= 4) return s || '—';
+    return s.slice(0, 2) + new Array(Math.max(1, s.length - 4)).join('*') + s.slice(-2);
+  }
+
+  function maskPhone(v) {
+    const s = String(v || '');
+    return s.length >= 7 ? s.slice(0, 3) + '****' + s.slice(-4) : (s || '—');
+  }
+
+  function formatSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+
+  function extTone(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    const ext = m ? m[1].toLowerCase() : '';
+    if (ext === 'pdf') return { ext: ext, tone: 'pdf' };
+    if (ext === 'doc' || ext === 'docx') return { ext: ext, tone: 'doc' };
+    if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return { ext: ext, tone: 'xls' };
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'gif' || ext === 'webp') return { ext: ext, tone: 'img' };
+    return { ext: ext, tone: '' };
+  }
+
+  /* 空态：告诉使用者缺的是模板里的哪个字段 */
+  function emptyBox(field, hint) {
+    const box = document.createElement('div');
+    box.className = 'empty';
+    const code = document.createElement('code');
+    code.textContent = field;
+    box.append(code, document.createTextNode(hint ? ' ' + hint : ' 为空，待解析'));
+    return box;
+  }
+
+  /* ---------- 内联图标（createElementNS 构造，不写 innerHTML） ---------- */
+  const ICONS = {
+    coach: { p: ['M3 16V9.5a2 2 0 0 1 2-2h9l3 3.5h2a2 2 0 0 1 2 2V16', 'M3 16h18'], c: [[7.5, 16.5, 1.6], [16.5, 16.5, 1.6]] },
+    hotel: { p: ['M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'], c: [] },
+    meal: { p: ['M6 3v8a3 3 0 0 0 6 0V3', 'M6 6h6', 'M9 11v10', 'M17 3c-1.5 1.5-2 3-2 5s.5 3 2 3 2-1 2-3-.5-3.5-2-5z', 'M17 14v7'], c: [] },
+    ticket: { p: ['M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1a2 2 0 0 0 0 4v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1a2 2 0 0 0 0-4z'], c: [] },
+    guide: { p: ['M12 3l2.6 5.6 6.1.8-4.5 4.2 1.2 6L12 16.6 6.6 19.6l1.2-6L3.3 9.4l6.1-.8z'], c: [] },
+    plane: { p: ['M3 12l18-6.5-6.6 16.5-3.2-7.2z'], c: [[10.4, 15.2, 1.1]] },
+    check: { p: ['M4 12l5 5L20 6'], c: [] }
+  };
+
+  function icon(name) {
+    const spec = ICONS[name] || ICONS.ticket;
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    spec.p.forEach(function (d) {
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    });
+    spec.c.forEach(function (c) {
+      const circle = document.createElementNS(NS, 'circle');
+      circle.setAttribute('cx', c[0]);
+      circle.setAttribute('cy', c[1]);
+      circle.setAttribute('r', c[2]);
+      svg.append(circle);
+    });
+    return svg;
+  }
+
+  /* ---------- 标题：模板里没有「团名」字段，取 邮件主题（去掉团号） → 团号 ---------- */
+  function groupTitle(group) {
+    const data = group.data || {};
+    const code = groupKeyOf(group);
+    const subject = String(data._mailSubject || '')
+      .replace(/^(?:(?:fwd?|re|转发|回复)\s*[:：]\s*)+/i, '').trim();
+    if (subject) return code ? (subject.split(code).join('').trim() || subject) : subject;
+    return code || '未命名团';
+  }
+
+  /* ---------- 行程概览横幅 ---------- */
+  function renderBanner(group, days, dayIdx) {
+    const meta = group.meta || {};
+    const data = group.data || {};
+    const assign = data.assignments || {};
+    const st = statusOf(meta.status);
+    const pax = (Number(data.adults) || 0) + (Number(data.children) || 0) + (Number(data.infant) || 0);
+    const first = days.length ? parseDay(days[0].date) : null;
+    const last = days.length ? parseDay(days[days.length - 1].date) : null;
+    const cur = (days.length && days[dayIdx]) ? parseDay(days[dayIdx].date) : null;
+
+    $('tripCode').textContent = meta.groupId || '—';
+    $('tripStatus').textContent = st.label;
+    $('tripStatus').className = 'pill ' + st.tone;
+
+    $('tripDate').textContent = (first && last) ? (first.md + ' – ' + last.md) : '行程待解析';
+    $('tripPeople').textContent = pax ? pax + ' 位游客' : '人数待解析';
+    $('tripGuide').textContent = data.guestTourLeader
+      ? '领队 ' + data.guestTourLeader
+      : (assign.guide ? '导游 ' + assign.guide : '导游待安排');
+    $('tripPlate').textContent = assign.coach || '车辆待安排';
+
+    $('tripProgressText').textContent = days.length
+      ? '第 ' + (dayIdx + 1) + ' 天 / 共 ' + days.length + ' 天'
+      : '行程待解析';
+    $('tripProgressBar').style.width = days.length
+      ? Math.round((dayIdx + 1) / days.length * 100) + '%'
+      : '0%';
+
+    $('pageSub').textContent = cur
+      ? groupTitle(group) + ' · 第 ' + (dayIdx + 1) + ' 天 · ' + cur.long
+      : groupTitle(group) + ' · 行程待解析 · 附件 ' + ((group.attachments || []).length) + ' 个';
+  }
+
+  /* ---------- 团包记录卡（模板字段 + 附件） ---------- */
+  /* path 取不到就依次试 alt 里的备用路径（如组团社：travelAgency → companyName → assignments.travelAgency） */
+  function fieldValue(group, path, alt) {
+    const paths = [path].concat(Array.isArray(alt) ? alt : []);
+    for (let i = 0; i < paths.length; i++) {
+      const val = paths[i].split('.').reduce(function (acc, key) {
+        return (acc && acc[key] !== undefined && acc[key] !== null) ? acc[key] : '';
+      }, group);
+      if (val !== '' && val !== null && val !== undefined) return val;
+    }
+    return '';
+  }
+
+  function renderPackage(group) {
+    const meta = group.meta || {};
+    const files = Array.isArray(group.attachments) ? group.attachments : [];
+    const st = statusOf(meta.status);
+    const parts = [meta.groupId || '—', st.label, '附件 ' + files.length + ' 个'];
+    if (meta.mailCount) parts.push('邮件 ' + meta.mailCount + ' 封');
+    $('pkgSub').textContent = parts.join(' · ');
+
+    const host = $('pkgMeta');
+    host.textContent = '';
+    PACKAGE_FIELDS.forEach(function (f) {
+      const raw = fieldValue(group, f.key, f.alt);
+      let text = raw;
+      if (f.map && SOURCES) text = SOURCES[String(raw)] || raw;
+      if (f.type === 'datetime') text = parseISO(raw);
+      if (!text) text = '—';
+
+      const cell = document.createElement('div');
+      cell.className = 'pkg-field';
+      const label = document.createElement('span');
+      label.textContent = f.label;
+      const value = document.createElement('b');
+      value.textContent = String(text);
+      cell.append(label, value);
+      host.append(cell);
+    });
+
+    const list = $('pkgFileList');
+    list.textContent = '';
+    if (!files.length) {
+      const li = document.createElement('li');
+      li.append(emptyBox('attachments[]', '为空，团包里没有附件记录'));
+      list.append(li);
+    }
+    files.forEach(function (file) {
+      const ext = extTone(file.name);
+      const item = document.createElement('li');
+      item.className = 'file-item';
+
+      const badge = document.createElement('span');
+      badge.className = 'file-ext' + (ext.tone ? ' ' + ext.tone : '');
+      badge.textContent = (ext.ext || 'file').toUpperCase().slice(0, 4);
+
+      const body = document.createElement('span');
+      body.className = 'file-body';
+      const name = document.createElement('b');
+      name.textContent = file.name || '未命名附件';
+      name.title = file.name || '';
+      const sub = document.createElement('small');
+      sub.textContent = (KINDS[file.kind || 'other'] || '其他附件') + ' · ' + formatSize(file.size);
+      body.append(name, sub);
+
+      item.append(badge, body);
+      list.append(item);
+    });
+
+    $('pkgNote').textContent = '字段来自 data/schema.js 的 groupRecord 模板（v'
+      + (SCHEMA.version || 2) + '）；附件只登记文件名与大小，本体不入库。';
+  }
+
+  /* ---------- KPI（数值全部由模板字段算出） ---------- */
+  function badgeTone(tone) {
+    if (tone === 'green') return 'up';
+    if (tone === 'red') return 'down';
+    if (tone === 'amber') return 'amber';
+    return '';
+  }
+
+  function kpiCard(label, badgeText, badgeClass, value, unit, footText) {
+    const card = document.createElement('div');
+    card.className = 'kpi';
+
+    const head = document.createElement('div');
+    head.className = 'kpi-head';
+    const title = document.createElement('span');
+    title.textContent = label;
+    head.append(title);
+    if (badgeText && badgeClass) {
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + badgeClass;
+      badge.textContent = badgeText;
+      head.append(badge);
+    }
+
+    const valueEl = document.createElement('div');
+    valueEl.className = 'kpi-value';
+    valueEl.append(document.createTextNode(String(value)));
+    if (unit) {
+      const small = document.createElement('small');
+      small.textContent = unit;
+      valueEl.append(small);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'kpi-foot';
+    foot.textContent = footText || '';
+
+    card.append(head, valueEl, foot);
+    return card;
+  }
+
+  function renderKpi(group, days, dayIdx) {
+    const data = group.data || {};
+    const day = days[dayIdx];
+    const texts = detailTexts(day);
+    const mk = marks(day);
+    const ops = operationsOf(group);
+    const opsKeys = Object.keys(ops);
+    const opsDone = opsKeys.filter(function (k) { return ops[k]; }).length;
+    const opsLeft = opsKeys.length - opsDone;
+    const pay = data.payments || {};
+    const doneCount = mk.filter(function (m) { return m === 'done'; }).length;
+
+    const host = $('kpiGrid');
+    host.textContent = '';
+
+    const st = statusOf((group.meta || {}).status);
+    host.append(kpiCard(
+      '在团人数', st.label, badgeTone(st.tone),
+      (Number(data.adults) || 0) + (Number(data.children) || 0) + (Number(data.infant) || 0), '人',
+      '成人 ' + (Number(data.adults) || 0) + ' · 儿童 ' + (Number(data.children) || 0) + ' · 婴儿 ' + (Number(data.infant) || 0)
+    ));
+
+    const daySt = day ? statusOf(day.status) : null;
+    host.append(kpiCard(
+      '今日行程节点', daySt && daySt.key ? daySt.label : '未安排', daySt && daySt.key ? badgeTone(daySt.tone) : 'amber',
+      texts.length, '项',
+      texts.length ? ('已完成 ' + doneCount + ' 项 · 剩余 ' + (texts.length - doneCount) + ' 项') : 'dayPlans[].dayPlanDetailTexts[] 为空'
+    ));
+
+    host.append(kpiCard(
+      '待办事项', opsLeft ? opsLeft + ' 项待办' : (opsKeys.length ? '全部完成' : '无'), opsLeft ? 'amber' : 'up',
+      opsLeft, '项',
+      'operations 共 ' + opsKeys.length + ' 项 · 已完成 ' + opsDone + ' 项'
+    ));
+
+    host.append(kpiCard(
+      '已收团款', 'payments', pay.received ? 'up' : '',
+      money(pay.received), '',
+      '待收尾款 ' + money(pay.remaining)
+    ));
+  }
+
+  /* ---------- 行程节点（dayPlans） ---------- */
+  function detailTexts(day) {
+    if (!day) return [];
+    if (Array.isArray(day.dayPlanDetailTexts)) return day.dayPlanDetailTexts;
+    if (Array.isArray(day.details)) return day.details; /* 旧版 rollup 的字段名，兼容 */
+    return [];
+  }
+
+  /* 节点状态：day.status='completed' 全部已完成；否则用 currentTime 定位「进行中」 */
+  function marks(day) {
+    const texts = detailTexts(day);
+    const cur = String(day && day.currentTime || '').replace(/\D/g, '');
+    const allDone = String(day && day.status || '') === 'completed';
+    let nowIdx = -1;
+    if (!allDone && cur) {
+      nowIdx = texts.findIndex(function (t) {
+        const tt = String(t.time || '').replace(/\D/g, '');
+        return tt.length === 4 && tt > cur;
+      });
+    }
+    return texts.map(function (t, i) {
+      if (allDone) return 'done';
+      if (nowIdx === -1) return '';
+      if (i < nowIdx) return 'done';
+      if (i === nowIdx) return 'now';
+      return '';
+    });
+  }
+
+  function addChipRow(host, field, label, values, tone) {
+    const arr = Array.isArray(values) ? values.filter(Boolean) : [];
+    if (!arr.length) return;
+    const row = document.createElement('div');
+    row.className = 'chip-row';
+    row.title = field + '[]';
+    const title = document.createElement('span');
+    title.className = 'chip-label';
+    title.textContent = label;
+    row.append(title);
+    arr.forEach(function (v) {
+      const chip = document.createElement('span');
+      chip.className = 'chip' + (tone ? ' ' + tone : '');
+      chip.textContent = String(v);
+      row.append(chip);
+    });
+    host.append(row);
+  }
+
+  function renderDay(group, days, dayIdx) {
+    const tabs = $('dayTabs');
+    tabs.textContent = '';
+    tabs.hidden = !days.length;
+
+    days.forEach(function (day, i) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'day-tab' + (i === dayIdx ? ' is-active' : '');
+      btn.dataset.dayIndex = String(i);
+      const b = document.createElement('b');
+      b.textContent = 'D' + (day.index || i + 1);
+      const s = document.createElement('span');
+      const d = parseDay(day.date);
+      s.textContent = d ? d.md : '日期待定';
+      btn.append(b, s);
+      tabs.append(btn);
+    });
+
+    const day = days[dayIdx];
+    const d = day ? parseDay(day.date) : null;
+    $('dayIndexPill').textContent = day ? '第 ' + (day.index || dayIdx + 1) + ' 天' : '行程待解析';
+    $('daySub').textContent = day
+      ? (d ? d.long : '日期待定') + (Array.isArray(day.places) && day.places.length ? ' · ' + day.places.join(' → ') : '')
+      : 'dayPlans[] 为空，团包行程还没解析';
+
+    const chips = $('dayMeta');
+    chips.textContent = '';
+    if (day) {
+      addChipRow(chips, 'places', '地点', day.places, 'accent');
+      addChipRow(chips, 'sites', '景点', day.sites, 'cyan');
+      addChipRow(chips, 'connectedCarrier', '航班', day.connectedCarrier, 'amber');
+    }
+
+    const tl = $('dayTimeline');
+    tl.textContent = '';
+    const texts = detailTexts(day);
+    if (!texts.length) {
+      tl.append(emptyBox('dayPlans[].dayPlanDetailTexts[]', '为空，这一天还没有行程节点'));
+    }
+
+    const mk = marks(day);
+    texts.forEach(function (item, i) {
+      /* 旧版数据把标题和细节写在同一段文本里（用「；」分隔），这里拆成标题 + 说明 */
+      const parts = String(item.text || '').split(/[；;]/);
+      const title = parts.shift() || '（无标题）';
+      const desc = parts.join('；');
+      const state = mk[i];
+
+      const row = document.createElement('div');
+      row.className = 'tl-item' + (state ? ' ' + state : '');
+
+      const time = document.createElement('div');
+      time.className = 'tl-time';
+      time.textContent = parseTime(item.time) || '待定';
+
+      const rail = document.createElement('div');
+      rail.className = 'tl-rail';
+      const dot = document.createElement('span');
+      dot.className = 'tl-dot';
+      rail.append(dot);
+
+      const body = document.createElement('div');
+      body.className = 'tl-body';
+      const head = document.createElement('div');
+      head.className = 'tl-title';
+      head.append(document.createTextNode(title));
+
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (state === 'done' ? 'green' : state === 'now' ? 'blue' : 'gray');
+      pill.textContent = state === 'done' ? '已完成' : state === 'now' ? '进行中' : '待开始';
+      head.append(pill);
+      body.append(head);
+
+      if (desc) {
+        const sub = document.createElement('div');
+        sub.className = 'tl-desc';
+        sub.textContent = desc;
+        body.append(sub);
+      }
+
+      row.append(time, rail, body);
+      tl.append(row);
+    });
+
+    $('dayNote').textContent = (day && day.note) ? 'dayPlans[].note：' + day.note : '';
+  }
+
+  /* ---------- 资源安排：当天 supplierList → 车辆 / 住宿 / 餐饮 / 景点 · 导游 ---------- */
+  function resKind(name) {
+    const s = String(name || '');
+    if (/COACH|BUS|CAR|VAN|RENTAL|接机|送机|车队|大巴|用车|车/i.test(s)) return { icon: 'coach', tone: '', label: '车辆' };
+    if (/HOTEL|HTL|MOTEL|LODGE|RESORT|HOSTEL|HOLIDAY|宾馆|酒店|客栈|民宿/i.test(s)) return { icon: 'hotel', tone: 'green', label: '住宿' };
+    if (/RESTAURANT|CAFE|BAR|BBQ|KITCHEN|GRILL|餐厅|餐|咖啡/i.test(s)) return { icon: 'meal', tone: 'amber', label: '餐饮' };
+    if (/GUIDE|导游|领队/i.test(s)) return { icon: 'guide', tone: '', label: '导游' };
+    if (/FLIGHT|航班|AIR|航空/i.test(s)) return { icon: 'plane', tone: 'cyan', label: '航班' };
+    return { icon: 'ticket', tone: 'cyan', label: '景点 / 门票' };
+  }
+
+  function resRow(name, kind, sub, right) {
+    const row = document.createElement('div');
+    row.className = 'res';
+
+    const ic = document.createElement('div');
+    ic.className = 'res-icon' + (kind.tone ? ' ' + kind.tone : '');
+    ic.append(icon(kind.icon));
+
+    const body = document.createElement('div');
+    body.className = 'res-body';
+    const b = document.createElement('b');
+    b.textContent = String(name || '未命名');
+    b.title = String(name || '');
+    const small = document.createElement('small');
+    small.textContent = sub || kind.label;
+    body.append(b, small);
+
+    const r = document.createElement('div');
+    r.className = 'res-right';
+    r.textContent = right || kind.label;
+
+    row.append(ic, body, r);
+    return row;
+  }
+
+  function renderResources(group, day) {
+    const data = group.data || {};
+    const assign = data.assignments || {};
+    const suppliers = (day && Array.isArray(day.supplierList)) ? day.supplierList.filter(Boolean) : [];
+    const host = $('resList');
+    host.textContent = '';
+
+    $('resSub').textContent = suppliers.length
+      ? 'supplierList[] · ' + suppliers.length + ' 项'
+      : 'assignments 兜底（当天没有 supplierList）';
+
+    if (suppliers.length) {
+      suppliers.forEach(function (name) {
+        host.append(resRow(name, resKind(name), 'supplierList[]', ''));
+      });
+      return;
+    }
+
+    if (assign.coach || assign.driver) {
+      host.append(resRow(assign.coach || '车辆待定', { icon: 'coach', tone: '', label: '车辆' },
+        'assignments.coach' + (assign.driver ? ' · 司机 ' + assign.driver : ''), ''));
+    }
+    if (assign.guide) {
+      host.append(resRow(assign.guide, { icon: 'guide', tone: '', label: '导游' }, 'assignments.guide', ''));
+    }
+    if (!host.childNodes.length) {
+      host.append(emptyBox('dayPlans[].supplierList[]', '为空，当天没有资源安排'));
+    }
+  }
+
+  /* ---------- 团队名单（data.guestsDetail[] + data.rooms[]） ---------- */
+  function roomOfGuest(group, guest) {
+    const rooms = Array.isArray((group.data || {}).rooms) ? group.data.rooms : [];
+    const id = String(guest.id || '');
+    const name = String(guest.name || guest.chineseName || '');
+    const hit = rooms.find(function (r) {
+      const gs = Array.isArray(r.guests) ? r.guests.map(String) : [];
+      return (id && gs.indexOf(id) >= 0) || (name && gs.indexOf(name) >= 0);
+    });
+    return hit ? String(hit.name || hit.type || '') : '';
+  }
+
+  function renderGuests(group) {
+    const data = group.data || {};
+    const guests = Array.isArray(data.guestsDetail) ? data.guestsDetail : [];
+    const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+    const tbody = $('guestBody');
+    tbody.textContent = '';
+
+    $('guestSub').textContent = guests.length
+      ? 'guestsDetail[] · 共 ' + guests.length + ' 人 · rooms[] ' + rooms.length + ' 间'
+      : 'guestsDetail[] 为空，名单还没解析';
+
+    if (!guests.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.append(emptyBox('data.guestsDetail[]', '为空，团包里没有游客明细'));
+      tr.append(td);
+      tbody.append(tr);
+      return;
+    }
+
+    guests.forEach(function (g) {
+      const nameText = String(g.chineseName || g.name || ((g.lastName || '') + (g.firstName || '')) || '未命名');
+      const tr = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      const person = document.createElement('div');
+      person.className = 'person';
+      const mini = document.createElement('span');
+      mini.className = 'mini';
+      mini.textContent = nameText.slice(0, 1);
+      const info = document.createElement('div');
+      info.className = 'info';
+      const b = document.createElement('b');
+      b.textContent = nameText;
+      const small = document.createElement('small');
+      const bits = [];
+      if (g.gender) bits.push(String(g.gender));
+      if (Number(g.age)) bits.push(g.age + ' 岁');
+      const bd = parseDay(g.birthDate);
+      if (bd) bits.push(bd.md);
+      small.textContent = bits.join(' · ') || 'guestsDetail[]';
+      info.append(b, small);
+      person.append(mini, info);
+      tdName.append(person);
+
+      const tdDoc = document.createElement('td');
+      tdDoc.className = 'mono';
+      tdDoc.textContent = maskDoc(g.passportNumber);
+
+      const tdPhone = document.createElement('td');
+      tdPhone.className = 'mono';
+      tdPhone.textContent = maskPhone(g.phone);
+
+      const tdRoom = document.createElement('td');
+      const room = roomOfGuest(group, g);
+      if (room) {
+        const span = document.createElement('span');
+        span.className = 'room';
+        span.textContent = room;
+        tdRoom.append(span);
+      } else {
+        tdRoom.textContent = '—';
+      }
+
+      const tdState = document.createElement('td');
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (g.joinTime ? 'green' : 'gray');
+      pill.textContent = g.joinTime ? '已加入' : '待确认';
+      tdState.append(pill);
+
+      tr.append(tdName, tdDoc, tdPhone, tdRoom, tdState);
+      tbody.append(tr);
+    });
+  }
+
+  /* ---------- 费用概览（data.invoiceItems[] 按 code 汇总 + data.payments） ---------- */
+  function feeRow(label, num, color, hint, isTotal) {
+    const row = document.createElement('div');
+    row.className = 'fee' + (isTotal ? ' total' : '');
+    if (hint) row.title = hint;
+    const l = document.createElement('span');
+    l.className = 'label';
+    const dot = document.createElement('i');
+    dot.style.background = color;
+    l.append(dot, document.createTextNode(label));
+    const n = document.createElement('span');
+    n.className = 'num';
+    n.textContent = num;
+    row.append(l, n);
+    return row;
+  }
+
+  function renderFees(group) {
+    const data = group.data || {};
+    const items = Array.isArray(data.invoiceItems) ? data.invoiceItems : [];
+    const pay = data.payments || {};
+    const host = $('feeList');
+    host.textContent = '';
+
+    $('feeSub').textContent = items.length
+      ? 'invoiceItems[] · ' + items.length + ' 条'
+      : 'invoiceItems[] 为空，费用还没解析';
+
+    const map = new Map();
+    items.forEach(function (it) {
+      const key = String(it.code || '其他');
+      const cur = map.get(key) || { code: key, name: it.name || key, amount: 0, count: 0 };
+      cur.amount += Number(it.amount) || 0;
+      cur.count += 1;
+      map.set(key, cur);
+    });
+
+    const colors = ['var(--red)', 'var(--amber)', 'var(--accent)', 'var(--cyan)', 'var(--green)'];
+    let total = 0;
+    let i = 0;
+    map.forEach(function (g) {
+      total += g.amount;
+      host.append(feeRow(
+        g.name + (g.count > 1 ? ' 等 ' + g.count + ' 条' : ''),
+        money(g.amount), colors[i % colors.length], 'invoiceItems[].code = ' + g.code
+      ));
+      i += 1;
+    });
+
+    if (map.size) host.append(feeRow('合计（invoiceItems）', money(total), 'var(--red)', '', true));
+    if (pay.received || pay.remaining) {
+      host.append(feeRow('已收团款', money(pay.received), 'var(--green)', 'data.payments.received'));
+      host.append(feeRow('待收尾款', money(pay.remaining), 'var(--amber)', 'data.payments.remaining'));
+    }
+
+    if (!host.childNodes.length) host.append(emptyBox('data.invoiceItems[]', '为空，费用还没解析'));
+  }
+
+  /* ---------- 操作清单（data.operations{} 的 13 个流程开关） ---------- */
+  function operationsOf(group) {
+    const data = group.data || {};
+    const raw = data.operations || null;
+    if (!raw || !Object.keys(raw).length) return {};
+
+    const out = {};
+    OPS.forEach(function (k) { out[k] = !!raw[k]; });
+    Object.keys(raw).forEach(function (k) { if (!(k in out)) out[k] = !!raw[k]; });
+
+    /* 本地勾选覆盖（key: rollup.operations.<groupId>） */
+    const saved = readStored(STORE_OPS + groupKeyOf(group));
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        Object.keys(parsed).forEach(function (k) { if (k in out) out[k] = !!parsed[k]; });
+      } catch (e) { /* 坏数据忽略 */ }
+    }
+    return out;
+  }
+
+  function saveOperations(group, ops) {
+    writeStored(STORE_OPS + groupKeyOf(group), JSON.stringify(ops));
+  }
+
+  function renderOperations(group) {
+    const ops = operationsOf(group);
+    const keys = Object.keys(ops);
+    const host = $('opsList');
+    host.textContent = '';
+
+    const done = keys.filter(function (k) { return ops[k]; }).length;
+    $('opsSub').textContent = keys.length
+      ? 'operations{} · ' + keys.length + ' 项 · 已完成 ' + done + ' 项'
+      : 'operations{} 为空';
+
+    if (!keys.length) {
+      host.append(emptyBox('data.operations{}', '为空，流程清单还没生成'));
+      return;
+    }
+
+    keys.forEach(function (key) {
+      const row = document.createElement('div');
+      row.className = 'todo' + (ops[key] ? ' done' : '');
+      row.dataset.operationKey = key;
+
+      const check = document.createElement('span');
+      check.className = 'check';
+      check.append(icon('check'));
+
+      const txt = document.createElement('div');
+      txt.className = 'txt';
+      const b = document.createElement('b');
+      b.textContent = key;
+      const small = document.createElement('small');
+      small.textContent = ops[key] ? '已完成' : '未完成';
+      txt.append(b, small);
+
+      row.append(check, txt);
+      host.append(row);
+    });
+  }
+
+  /* ---------- Gmail API：浏览器内只读 OAuth，不经过本机桥 ---------- */
+  const GMAIL_CLIENT_ID = (window.ROLLUP_GMAIL_CONFIG || {}).clientId || '';
+  const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+  const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1';
+  let googleIdentityPromise = null;
+  const mail = { accessToken: '', tokenClient: null, messages: [], selected: null, attachments: [], matchedCount: 0 };
+
+  const mailEls = {
+    sub: $('mailSub'), hint: $('mailHint'), list: $('mailList'), detail: $('mailDetail'),
+    query: $('mailQuery'), after: $('mailAfter'), before: $('mailBefore'), max: $('mailMax'),
+    searchBtn: $('mailSearchBtn'), connectBtn: $('gmailConnectBtn'), disconnectBtn: $('gmailDisconnectBtn')
+  };
+
+  function mailHint(text, tone) {
+    if (!mailEls.hint) return;
+    mailEls.hint.textContent = text || '';
+    mailEls.hint.className = 'mail-hint' + (tone ? ' is-' + tone : '');
+  }
+
+  function renderGmailStatus() {
+    if (!mailEls.sub) return;
+    const connected = Boolean(mail.accessToken);
+    mailEls.sub.textContent = connected ? 'Gmail 已连接 · 只读权限' : '尚未连接 Gmail';
+    mailEls.connectBtn.hidden = connected;
+    mailEls.disconnectBtn.hidden = !connected;
+    mailEls.searchBtn.disabled = !connected;
+    if (connected) {
+      mailHint('已授权只读访问。邮件与附件信息直接从 Gmail API 获取；授权只保存在当前页面内存。', 'ok');
+    } else if (!GMAIL_CLIENT_ID) {
+      mailHint('还未配置 Google OAuth 客户端 ID。授权设置完成后即可搜索 Gmail。', 'err');
+    } else {
+      mailHint('点击“授权并连接 Gmail”，在 Google 页面确认只读授权。', '');
+    }
+  }
+
+  function loadGoogleIdentityServices() {
+    if (window.google && window.google.accounts && window.google.accounts.oauth2) return Promise.resolve();
+    if (googleIdentityPromise) return googleIdentityPromise;
+    googleIdentityPromise = new Promise(function (resolve, reject) {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = resolve;
+      script.onerror = function () {
+        googleIdentityPromise = null;
+        reject(new Error('无法加载 Google 授权组件，请检查网络后重试'));
+      };
+      document.head.append(script);
+    });
+    return googleIdentityPromise;
+  }
+
+  function authorizeGmail() {
+    if (!GMAIL_CLIENT_ID) return Promise.reject(new Error('缺少 OAuth 客户端 ID；先完成 Google Cloud 配置步骤'));
+    return loadGoogleIdentityServices().then(function () {
+      return new Promise(function (resolve, reject) {
+        mail.tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: GMAIL_CLIENT_ID,
+          scope: GMAIL_SCOPE,
+          callback: function (response) {
+            if (response.error) {
+              reject(new Error(response.error_description || response.error));
+              return;
+            }
+            if (!response.access_token) {
+              reject(new Error('Google 没有返回访问令牌'));
+              return;
+            }
+            mail.accessToken = response.access_token;
+            resolve();
+          },
+          error_callback: function (error) {
+            reject(new Error(error.message || 'Google OAuth 授权失败'));
+          }
+        });
+        mail.tokenClient.requestAccessToken({ prompt: 'consent' });
+      });
+    });
+  }
+
+  function gmailApi(path, params) {
+    const query = new URLSearchParams(params || {});
+    const url = GMAIL_API + path + (query.toString() ? '?' + query.toString() : '');
+    return fetch(url, { headers: { Authorization: 'Bearer ' + mail.accessToken } }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) {
+          if (res.status === 401) {
+            mail.accessToken = '';
+            renderGmailStatus();
+          }
+          const message = body.error && body.error.message;
+          throw new Error(message || ('Gmail API 请求失败（HTTP ' + res.status + '）'));
+        }
+        return body;
+      });
+    });
+  }
+
+  function gmailHeader(headers, name) {
+    const hit = (headers || []).find(function (header) {
+      return String(header.name || '').toLowerCase() === name.toLowerCase();
+    });
+    return hit ? decodeMimeHeader(hit.value || '') : '';
+  }
+
+  function decodeMimeHeader(value) {
+    return String(value || '').replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, function (match, charset, encoding, data) {
+      try {
+        let bytes;
+        if (encoding.toLowerCase() === 'b') {
+          const binary = atob(data);
+          bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        } else {
+          const binary = data.replace(/_/g, ' ').replace(/=([0-9a-f]{2})/gi, function (_, hex) {
+            return String.fromCharCode(parseInt(hex, 16));
+          });
+          bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        }
+        return new TextDecoder(charset).decode(bytes);
+      } catch (e) {
+        return match;
+      }
+    });
+  }
+
+  function attachmentCount(part) {
+    if (!part) return 0;
+    const own = part.filename ? 1 : 0;
+    return own + (part.parts || []).reduce(function (sum, child) { return sum + attachmentCount(child); }, 0);
+  }
+
+  function collectAttachments(part, out) {
+    if (!part) return out;
+    if (part.filename) {
+      const body = part.body || {};
+      out.push({
+        name: part.filename,
+        size: Number(body.size) || 0,
+        contentType: part.mimeType || '',
+        kind: kindOf(part.filename)
+      });
+    }
+    (part.parts || []).forEach(function (child) { collectAttachments(child, out); });
+    return out;
+  }
+
+  function decodeGmailBody(data) {
+    if (!data) return '';
+    const base64 = data.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - base64.length % 4) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  function collectBodies(part, out) {
+    if (!part) return;
+    if (part.body && part.body.data) {
+      const text = decodeGmailBody(part.body.data);
+      if (part.mimeType === 'text/plain') out.plain.push(text);
+      else if (part.mimeType === 'text/html') out.html.push(text);
+    }
+    (part.parts || []).forEach(function (child) { collectBodies(child, out); });
+  }
+
+  function gmailMessageText(payload) {
+    const bodies = { plain: [], html: [] };
+    collectBodies(payload, bodies);
+    if (bodies.plain.length) return bodies.plain.join('\n');
+    if (bodies.html.length) {
+      return new DOMParser().parseFromString(bodies.html.join('\n'), 'text/html').body.textContent || '';
+    }
+    return '';
+  }
+
+  function gmailDate(value) {
+    if (!value) return '';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  }
+
+  function disconnectGmail() {
+    const token = mail.accessToken;
+    mail.accessToken = '';
+    mail.messages = [];
+    mail.selected = null;
+    mail.attachments = [];
+    mail.list.textContent = '';
+    mail.list.hidden = true;
+    mail.detail.textContent = '';
+    mail.detail.hidden = true;
+    if (token && window.google && window.google.accounts && window.google.accounts.oauth2) {
+      window.google.accounts.oauth2.revoke(token, function () {});
+    }
+    renderGmailStatus();
+  }
+
+  function connectGmail() {
+    if (!mailEls.connectBtn || mailEls.connectBtn.disabled) return;
+    mailEls.connectBtn.disabled = true;
+    mailHint('正在打开 Google 授权…');
+    authorizeGmail().then(function () {
+      renderGmailStatus();
+      return mailSearch();
+    }).catch(function (err) {
+      mailHint(err.message, 'err');
+    }).then(function () {
+      mailEls.connectBtn.disabled = false;
+    });
+  }
+
+  function mailCode(m) {
+    const text = String((m && m.subject) || '');
+    const patterns = [
+      /\b\d{6,8}[A-Z]{2,4}\d{2,4}\b/i,
+      /\b[A-Z]{2,6}\d{3,}(?:-[A-Z0-9]+){1,2}\b/i,
+      /\b[A-Z]{3,6}\d{3,}(?:-[A-Z0-9]+)+\b/i
+    ];
+    for (let i = 0; i < patterns.length; i++) {
+      const match = text.match(patterns[i]);
+      if (match) return match[0];
+    }
+    return '';
+  }
+
+  function renderMailList() {
+    const list = mailEls.list;
+    list.textContent = '';
+    if (!mail.messages.length) { list.hidden = true; return; }
+    list.hidden = false;
+    mail.messages.forEach(function (m) {
+      const li = document.createElement('li');
+      li.className = 'mail-item' + (mail.selected && mail.selected.messageId === m.messageId ? ' is-active' : '');
+      li.dataset.messageId = m.messageId;
+
+      const line = document.createElement('div');
+      line.className = 'line';
+      const code = document.createElement('span');
+      code.className = 'code';
+      code.textContent = mailCode(m) || '—';
+      const subject = document.createElement('span');
+      subject.className = 'subject';
+      subject.textContent = m.subject || '(无主题)';
+      subject.title = m.subject || '';
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = (m.attachmentsCount || 0) + ' 个附件';
+      line.append(code, subject, tag);
+
+      const sub = document.createElement('small');
+      sub.textContent = (m.date || '—') + ' · ' + (m.from || '—');
+      sub.title = sub.textContent;
+
+      li.append(line, sub);
+      list.append(li);
+    });
+  }
+
+  function mailSearch() {
+    const btn = mailEls.searchBtn;
+    if (!btn || btn.disabled || !mail.accessToken) return Promise.resolve();
+    btn.disabled = true;
+    btn.textContent = '搜索中…';
+    mailHint('正在通过 Gmail API 搜索邮件…');
+    let query = mailEls.query.value.trim();
+    const after = mailEls.after.value.trim();
+    const before = mailEls.before.value.trim();
+    if (after) query += (query ? ' ' : '') + 'after:' + after;
+    if (before) query += (query ? ' ' : '') + 'before:' + before;
+    const maxResults = Math.min(60, Math.max(1, Number(mailEls.max.value) || 60));
+
+    return gmailApi('/users/me/messages', {
+      q: query,
+      maxResults: String(maxResults)
+    }).then(function (res) {
+      const ids = res.messages || [];
+      const previews = ids.slice(0, 12);
+      return Promise.all(previews.map(function (item) {
+        return gmailApi('/users/me/messages/' + encodeURIComponent(item.id), { format: 'full' })
+          .then(function (message) {
+            const headers = message.payload ? message.payload.headers : [];
+            return {
+              messageId: message.id,
+              threadId: message.threadId || '',
+              subject: gmailHeader(headers, 'Subject'),
+              from: gmailHeader(headers, 'From'),
+              date: gmailDate(gmailHeader(headers, 'Date')),
+              attachmentsCount: attachmentCount(message.payload)
+            };
+          });
+      })).then(function (messages) {
+        mail.messages = messages;
+        mail.matchedCount = res.resultSizeEstimate || ids.length;
+      });
+    }).then(function () {
+      mail.selected = null;
+      mail.attachments = [];
+      renderMailList();
+      mailEls.detail.hidden = true;
+      mailHint('匹配约 ' + (mail.matchedCount || 0) + ' 封，显示前 ' + mail.messages.length + ' 封；点一封查看正文与附件');
+    }).catch(function (err) {
+      mailHint(err.message, 'err');
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = '搜索邮件';
+      btn.disabled = !mail.accessToken;
+    });
+  }
+
+  /* 选中一封：直接从 Gmail API 读取 MIME 正文与附件元数据。 */
+  function mailSelect(messageId) {
+    mailHint('正在从 Gmail 读取邮件…');
+    gmailApi('/users/me/messages/' + encodeURIComponent(messageId), { format: 'full' }).then(function (message) {
+      const headers = message.payload ? message.payload.headers : [];
+      const text = gmailMessageText(message.payload);
+      mail.selected = {
+        messageId: message.id,
+        threadId: message.threadId || '',
+        subject: gmailHeader(headers, 'Subject'),
+        from: gmailHeader(headers, 'From'),
+        to: gmailHeader(headers, 'To'),
+        cc: gmailHeader(headers, 'Cc'),
+        date: gmailDate(gmailHeader(headers, 'Date')),
+        text: text,
+        textPreview: text.slice(0, 1500)
+      };
+      mail.attachments = collectAttachments(message.payload, []);
+      renderMailList();
+      renderMailDetail();
+      mailHint('已读取正文与 ' + mail.attachments.length + ' 个附件的基本信息。', 'ok');
+    }).catch(function (err) {
+      mailHint(err.message, 'err');
+    });
+  }
+
+  function mailField(label, value) {
+    const cell = document.createElement('div');
+    cell.className = 'pkg-field';
+    const span = document.createElement('span');
+    span.textContent = label;
+    const b = document.createElement('b');
+    b.textContent = String(value || '—');
+    b.title = b.textContent;
+    cell.append(span, b);
+    return cell;
+  }
+
+  function mailFileList() {
+    const list = document.createElement('ul');
+    list.className = 'file-list';
+    if (!mail.attachments.length) {
+      const li = document.createElement('li');
+      li.append(emptyBox('attachments[]', '这封邮件没有可登记的附件'));
+      list.append(li);
+      return list;
+    }
+    mail.attachments.forEach(function (file) {
+      const ext = extTone(file.name);
+      const item = document.createElement('li');
+      item.className = 'file-item';
+      const badge = document.createElement('span');
+      badge.className = 'file-ext' + (ext.tone ? ' ' + ext.tone : '');
+      badge.textContent = (ext.ext || 'file').toUpperCase().slice(0, 4);
+      const body = document.createElement('span');
+      body.className = 'file-body';
+      const name = document.createElement('b');
+      name.textContent = file.name || '未命名附件';
+      name.title = file.name || '';
+      const sub = document.createElement('small');
+      sub.textContent = (KINDS[file.kind] || '其他附件') + ' · ' + formatSize(file.size);
+      body.append(name, sub);
+      item.append(badge, body);
+      list.append(item);
+    });
+    return list;
+  }
+
+  function renderMailDetail() {
+    const host = mailEls.detail;
+    const sel = mail.selected;
+    host.textContent = '';
+    if (!sel) { host.hidden = true; return; }
+    host.hidden = false;
+
+    const meta = document.createElement('div');
+    meta.className = 'pkg-meta';
+    meta.append(
+      mailField('邮件主题', sel.subject),
+      mailField('发件人', sel.from),
+      mailField('收件时间', sel.date),
+      mailField('附件 / 正文字数', mail.attachments.length + ' 个 · ' + String((sel.text || '').length) + ' 字')
+    );
+    host.append(meta);
+
+    const caption = document.createElement('p');
+    caption.className = 'pkg-note';
+    caption.textContent = '邮件正文预览（显示前 1500 字）：';
+    host.append(caption);
+
+    const preview = document.createElement('div');
+    preview.className = 'mail-preview';
+    preview.textContent = sel.textPreview || String(sel.text || '').slice(0, 1500) || '（正文为空）';
+    host.append(preview);
+
+    host.append(mailFileList());
+    const note = document.createElement('p');
+    note.className = 'pkg-note';
+    note.textContent = '当前已移除本机桥与 DeepSeek 调用；邮件只读检索可用，AI 解析和附件下载暂未接入。';
+    host.append(note);
+  }
+
+  if (mailEls.searchBtn) {
+    mailEls.searchBtn.addEventListener('click', mailSearch);
+    mailEls.connectBtn.addEventListener('click', connectGmail);
+    mailEls.disconnectBtn.addEventListener('click', disconnectGmail);
+    mailEls.list.addEventListener('click', function (e) {
+      const item = e.target.closest('.mail-item');
+      if (item && item.dataset.messageId) mailSelect(item.dataset.messageId);
+    });
+    [mailEls.query, mailEls.after, mailEls.before, mailEls.max].forEach(function (input) {
+      if (!input) return;
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') mailSearch(); });
+    });
+    renderGmailStatus();
+  }
+
+  const pickerEl = $('tripPicker');
+  const pickerBtn = $('tripPickerBtn');
+  const pickerCode = $('tripPickerCode');
+  const menuEl = $('tripMenu');
+  const listEl = $('tripList');
+  const searchEl = $('tripMenuSearch');
+  const emptyEl = $('tripMenuEmpty');
+  const countEl = $('tripMenuCount');
+  const footEl = $('tripMenuFoot');
+
+  function daysOf(group) {
+    return Array.isArray((group.data || {}).dayPlans) ? group.data.dayPlans : [];
+  }
+
+  function pickDayIndex(group) {
+    const days = daysOf(group);
+    const onGoing = days.findIndex(function (d) { return String(d.status || '') === 'onGoing'; });
+    if (onGoing >= 0) return onGoing;
+    const now = new Date();
+    const iso = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0')
+      + '-' + String(now.getDate()).padStart(2, '0');
+    const today = days.findIndex(function (d) {
+      const p = parseDay(d.date);
+      return p && p.iso === iso;
+    });
+    return today >= 0 ? today : 0;
+  }
+
+  function renderGroup(group) {
+    const days = daysOf(group);
+    if (state.dayIndex >= days.length) state.dayIndex = 0;
+    $('editTripBtn').disabled = false;
+    renderBanner(group, days, state.dayIndex);
+    renderPackage(group);
+    renderKpi(group, days, state.dayIndex);
+    renderDay(group, days, state.dayIndex);
+    renderResources(group, days[state.dayIndex]);
+    renderGuests(group);
+    renderFees(group);
+    renderOperations(group);
+  }
+
+  function cloneRecord(record) {
+    return JSON.parse(JSON.stringify(record));
+  }
+
+  function newBlankGroup() {
+    return {
+      schemaVersion: SCHEMA.version || 2,
+      meta: {
+        groupId: '',
+        status: 'lead',
+        source: 'manual',
+        receivedTime: '',
+        latestUpdate: '',
+        sourceRecordData: {}
+      },
+      data: {
+        travelAgency: '',
+        guestTourLeader: '',
+        adults: 0,
+        children: 0,
+        infant: 0,
+        note: '',
+        dayPlans: [],
+        flights: [],
+        assignments: {},
+        guestsDetail: [],
+        rooms: [],
+        invoiceItems: [],
+        payments: { received: 0, remaining: 0 },
+        operations: {}
+      },
+      attachments: []
+    };
+  }
+
+  function listField(value) {
+    return Array.isArray(value) ? value.join(', ') : '';
+  }
+
+  function editorField(label, name, value, options) {
+    const config = options || {};
+    const wrapper = document.createElement('label');
+    wrapper.className = 'mail-field' + (config.wide ? ' editor-wide' : '');
+    const caption = document.createElement('span');
+    caption.textContent = label;
+    const input = document.createElement('input');
+    input.type = config.type || 'text';
+    input.name = name;
+    input.value = value || '';
+    if (config.maxLength) input.maxLength = config.maxLength;
+    if (config.min !== undefined) input.min = String(config.min);
+    if (config.step) input.step = config.step;
+    if (config.list) input.setAttribute('list', config.list);
+    wrapper.append(caption, input);
+    return wrapper;
+  }
+
+  function renderEditorDays(group) {
+    const host = $('editorDays');
+    host.textContent = '';
+    const days = daysOf(group);
+    days.forEach(function (day, dayIndex) {
+      const card = document.createElement('section');
+      card.className = 'editor-day';
+      card.dataset.dayIndex = String(dayIndex);
+
+      const head = document.createElement('div');
+      head.className = 'editor-day-head';
+      const title = document.createElement('b');
+      title.textContent = '第 ' + (dayIndex + 1) + ' 天';
+      const removeDay = document.createElement('button');
+      removeDay.type = 'button';
+      removeDay.className = 'btn';
+      removeDay.dataset.editorAction = 'remove-day';
+      removeDay.dataset.dayIndex = String(dayIndex);
+      removeDay.textContent = '删除这一天';
+      head.append(title, removeDay);
+
+      const fields = document.createElement('div');
+      fields.className = 'editor-day-fields';
+      const date = parseDay(day.date);
+      fields.append(
+        editorField('Date', 'date', date ? date.iso : '', { type: 'date' }),
+        editorField('Lodging city', 'destination', day.destination || '', { list: 'datalist-locality' }),
+        editorField('Cities visited (comma separated)', 'places', listField(day.places), { list: 'datalist-attraction', wide: true }),
+        editorField('Attractions (comma separated)', 'sites', listField(day.sites), { list: 'datalist-attraction', wide: true }),
+        editorField('Suppliers (hotel/vehicle/restaurant, comma separated)', 'suppliers', listField(day.supplierList), { list: 'datalist-supplier', wide: true }),
+        editorField('Connecting flights (comma separated)', 'carriers', listField(day.connectedCarrier), { wide: true })
+      );
+      refreshPlaceDatalists();
+      fields.querySelectorAll('input').forEach(function (input) {
+        input.dataset.dayField = input.name;
+      });
+
+      const nodes = document.createElement('div');
+      nodes.className = 'editor-nodes';
+      detailTexts(day).forEach(function (item, nodeIndex) {
+        nodes.append(renderEditorNode(item, dayIndex, nodeIndex));
+      });
+
+      const dayActions = document.createElement('div');
+      dayActions.className = 'editor-day-actions';
+      const addNode = document.createElement('button');
+      addNode.type = 'button';
+      addNode.className = 'btn';
+      addNode.dataset.editorAction = 'add-node';
+      addNode.dataset.dayIndex = String(dayIndex);
+      addNode.textContent = '添加行程节点';
+      dayActions.append(addNode);
+
+      card.append(head, fields, nodes, dayActions);
+      host.append(card);
+    });
+  }
+
+  function renderEditorNode(item, dayIndex, nodeIndex) {
+    const row = document.createElement('div');
+    row.className = 'editor-node';
+    row.dataset.dayIndex = String(dayIndex);
+    row.dataset.nodeIndex = String(nodeIndex);
+    const time = document.createElement('input');
+    time.type = 'time';
+    time.dataset.nodeField = 'time';
+    time.value = parseTime(item.time);
+    time.setAttribute('aria-label', '节点时间');
+    const text = document.createElement('input');
+    text.type = 'text';
+    text.dataset.nodeField = 'text';
+    text.maxLength = 500;
+    text.value = item.text || '';
+    text.placeholder = '活动、交通或备注';
+    text.setAttribute('aria-label', '行程节点内容');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'editor-node-remove';
+    remove.dataset.editorAction = 'remove-node';
+    remove.dataset.dayIndex = String(dayIndex);
+    remove.dataset.nodeIndex = String(nodeIndex);
+    remove.textContent = '删除';
+    row.append(time, text, remove);
+    return row;
+  }
+
+  function showEditor(group, isNew) {
+    editorState.group = cloneRecord(group);
+    editorState.originalKey = isNew ? '' : groupKeyOf(group);
+    editorState.isNew = Boolean(isNew);
+    $('editorTitle').textContent = isNew ? '新建行程' : '编辑行程 · ' + (groupKeyOf(group) || '未命名团');
+    $('itineraryForm').elements.groupId.value = (group.meta || {}).groupId || '';
+    $('itineraryForm').elements.travelAgency.value = (group.data || {}).travelAgency || group.data.companyName || '';
+    $('itineraryForm').elements.guestTourLeader.value = (group.data || {}).guestTourLeader || '';
+    $('itineraryForm').elements.adults.value = Number((group.data || {}).adults) || '';
+    $('itineraryForm').elements.children.value = Number((group.data || {}).children) || '';
+    $('itineraryForm').elements.infant.value = Number((group.data || {}).infant) || '';
+    $('editorCard').hidden = false;
+    $('editorStatus').hidden = true;
+    clearEditorError();
+    renderEditorDays(group);
+    $('editorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function clearEditorError() {
+    const prior = $('editorError');
+    if (prior) prior.remove();
+  }
+
+  function showEditorError(message) {
+    clearEditorError();
+    const error = document.createElement('p');
+    error.id = 'editorError';
+    error.className = 'editor-error';
+    error.textContent = message;
+    $('editorDays').before(error);
+  }
+
+  function splitList(value) {
+    return String(value || '').split(/[,，]/).map(function (item) { return item.trim(); }).filter(Boolean);
+  }
+
+  function readEditorRecord() {
+    const form = $('itineraryForm');
+    const record = editorState.group;
+    const data = record.data || (record.data = {});
+    record.meta = record.meta || {};
+    record.meta.groupId = form.elements.groupId.value.trim();
+    data.travelAgency = form.elements.travelAgency.value.trim();
+    data.guestTourLeader = form.elements.guestTourLeader.value.trim();
+    data.adults = Number(form.elements.adults.value) || 0;
+    data.children = Number(form.elements.children.value) || 0;
+    data.infant = Number(form.elements.infant.value) || 0;
+    data.dayPlans = Array.from($('editorDays').querySelectorAll('.editor-day')).map(function (card, index) {
+      const prior = (daysOf(record)[index] || {});
+      const fields = {};
+      card.querySelectorAll('[data-day-field]').forEach(function (input) {
+        fields[input.dataset.dayField] = input.value;
+      });
+      const nodes = Array.from(card.querySelectorAll('.editor-node')).map(function (row) {
+        const time = row.querySelector('[data-node-field="time"]').value.replace(/\D/g, '');
+        const text = row.querySelector('[data-node-field="text"]').value.trim();
+        return { time: time, text: text };
+      }).filter(function (item) { return item.time || item.text; });
+      return Object.assign({}, prior, {
+        index: index + 1,
+        date: fields.date ? fields.date.replace(/-/g, '') : '',
+        destination: fields.destination.trim(),
+        places: splitList(fields.places),
+        sites: splitList(fields.sites),
+        supplierList: splitList(fields.suppliers),
+        connectedCarrier: splitList(fields.carriers),
+        dayPlanDetailTexts: nodes
+      });
+    });
+    return record;
+  }
+
+  function addBlankDay() {
+    const record = readEditorRecord();
+    record.data.dayPlans.push({
+      index: record.data.dayPlans.length + 1,
+      date: '',
+      destination: '',
+      places: [],
+      sites: [],
+      supplierList: [],
+      connectedCarrier: [],
+      dayPlanDetailTexts: [],
+      status: '',
+      note: ''
+    });
+    editorState.group = record;
+    renderEditorDays(record);
+  }
+
+  function handleEditorAction(event) {
+    const button = event.target.closest('[data-editor-action]');
+    if (!button) return;
+    const record = readEditorRecord();
+    const dayIndex = Number(button.dataset.dayIndex);
+    const days = record.data.dayPlans;
+    if (button.dataset.editorAction === 'add-node' && days[dayIndex]) {
+      days[dayIndex].dayPlanDetailTexts.push({ time: '', text: '' });
+    } else if (button.dataset.editorAction === 'remove-node' && days[dayIndex]) {
+      days[dayIndex].dayPlanDetailTexts.splice(Number(button.dataset.nodeIndex), 1);
+    } else if (button.dataset.editorAction === 'remove-day') {
+      days.splice(dayIndex, 1);
+      days.forEach(function (day, index) { day.index = index + 1; });
+    }
+    editorState.group = record;
+    renderEditorDays(record);
+  }
+
+  function saveEditor(event) {
+    event.preventDefault();
+    clearEditorError();
+    const record = readEditorRecord();
+    const key = groupKeyOf(record);
+    if (!key) {
+      showEditorError('请填写团号后再保存。');
+      $('itineraryForm').elements.groupId.focus();
+      return;
+    }
+    const duplicate = allGroups.find(function (group) {
+      return groupKeyOf(group) === key && groupKeyOf(group) !== editorState.originalKey;
+    });
+    if (duplicate) {
+      showEditorError('这个团号已存在，请检查团号，避免覆盖另一条行程。');
+      $('itineraryForm').elements.groupId.focus();
+      return;
+    }
+
+    record.meta.status = record.meta.status || 'lead';
+    record.meta.source = record.meta.source || 'manual';
+    record.meta.latestUpdate = new Date().toISOString();
+    try {
+      const nextLocal = localGroups.filter(function (group) {
+        return groupKeyOf(group) !== editorState.originalKey && groupKeyOf(group) !== key;
+      }).concat([record]);
+      localStorage.setItem(STORE_LOCAL_GROUPS, JSON.stringify(nextLocal));
+      localGroups.splice(0, localGroups.length, ...nextLocal);
+    } catch (error) {
+      showEditorError('保存失败：浏览器本地存储不可用或空间不足。请先复制行程内容，避免关闭页面后丢失。');
+      return;
+    }
+
+    const oldIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === editorState.originalKey; });
+    const existingIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === key; });
+    if (oldIndex >= 0) allGroups.splice(oldIndex, 1);
+    const newIndex = allGroups.findIndex(function (group) { return groupKeyOf(group) === key; });
+    if (newIndex >= 0) allGroups.splice(newIndex, 1, record);
+    else allGroups.push(record);
+    if (existingIndex >= 0 && existingIndex !== oldIndex && editorState.originalKey !== key) {
+      const stale = allGroups.findIndex(function (group) { return groupKeyOf(group) === editorState.originalKey; });
+      if (stale >= 0) allGroups.splice(stale, 1);
+    }
+
+    $('editorCard').hidden = true;
+    $('editorStatus').hidden = false;
+    $('editorStatus').className = 'mail-hint is-ok';
+    $('editorStatus').textContent = '行程已保存在此浏览器。当前仅本机可见，尚未同步 Supabase。';
+    editorState.group = null;
+    selectGroup(key);
+  }
+
+  function entryOf(group) {
+    const meta = group.meta || {};
+    const st = statusOf(meta.status);
+    const days = daysOf(group);
+    const files = group.attachments || [];
+    return {
+      key: groupKeyOf(group),
+      code: meta.groupId || '—',
+      tag: group._mail ? ('邮件 · ' + files.length + ' 个附件')
+        : ((group._ai ? 'AI 解析 · ' : '') + days.length + ' 天 · ' + files.length + ' 个附件'),
+      sub: group._mail ? '团包邮件 · 邮件主题：' + (groupTitle(group) || '—') : (groupTitle(group) + ' · ' + st.label),
+      text: (groupKeyOf(group) + ' ' + groupTitle(group) + ' ' + String((group.data || {})._mailSubject || '')).toLowerCase()
+    };
+  }
+
+  function renderTripList(keyword) {
+    const kw = String(keyword || '').trim().toLowerCase();
+    const entries = allGroups.map(entryOf).filter(function (e) { return !kw || e.text.indexOf(kw) >= 0; });
+    listEl.textContent = '';
+
+    entries.forEach(function (entry) {
+      const item = document.createElement('li');
+      item.className = 'trip-item' + (entry.key === state.groupId ? ' is-active' : '');
+      item.dataset.tripKey = entry.key;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', entry.key === state.groupId ? 'true' : 'false');
+
+      const line = document.createElement('div');
+      line.className = 'line';
+      const code = document.createElement('b');
+      code.textContent = entry.code;
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = entry.tag;
+      const sub = document.createElement('small');
+      sub.textContent = entry.sub;
+
+      line.append(code, tag);
+      item.append(line, sub);
+      listEl.append(item);
+    });
+
+    emptyEl.hidden = entries.length > 0;
+    emptyEl.textContent = allGroups.length ? '没有匹配的团' : '还没有行程，点击“新建行程”开始设计';
+    countEl.textContent = allGroups.length + ' 个团';
+    footEl.textContent = 'data/groups.js ' + storedGroups.length + ' 个 groupRecord · data/trips.js '
+      + mailTrips.length + ' 个团包邮件';
+  }
+
+  function selectGroup(key) {
+    const hit = allGroups.find(function (g) { return groupKeyOf(g) === key; }) || allGroups[0];
+    if (!hit) return;
+    state.groupId = groupKeyOf(hit);
+    state.dayIndex = pickDayIndex(hit);
+    writeStored(STORE_GROUP, state.groupId);
+    pickerCode.textContent = state.groupId || '—';
+    renderGroup(hit);
+    renderTripList(searchEl.value);
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  const root = document.documentElement;
+  const themeBtn = $('themeToggle');
+  $('newTripBtn').addEventListener('click', function () {
+    showEditor(newBlankGroup(), true);
+  });
+  $('editTripBtn').addEventListener('click', function () {
+    const group = currentGroup();
+    if (group) showEditor(group, false);
+  });
+  $('itineraryForm').addEventListener('submit', saveEditor);
+  $('addDayBtn').addEventListener('click', addBlankDay);
+  $('editorDays').addEventListener('click', handleEditorAction);
+  $('cancelEditorBtn').addEventListener('click', function () {
+    $('editorCard').hidden = true;
+    $('editorStatus').hidden = true;
+    editorState.group = null;
+    clearEditorError();
+  });
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+  }
+
+  document.querySelectorAll('#mainnav .nav-link').forEach(function (link) {
+    link.addEventListener('click', function (e) {
+      e.preventDefault();
+      document.querySelectorAll('#mainnav .nav-link').forEach(function (l) { l.classList.remove('is-active'); });
+      link.classList.add('is-active');
+    });
+  });
+
+  $('dayTabs').addEventListener('click', function (e) {
+    const btn = e.target.closest('.day-tab');
+    if (!btn) return;
+    state.dayIndex = Number(btn.dataset.dayIndex) || 0;
+    renderGroup(currentGroup());
+  });
+
+  /* 操作清单：勾选后写回 localStorage['rollup.operations.<groupId>'] */
+  $('opsList').addEventListener('click', function (e) {
+    const row = e.target.closest('.todo');
+    if (!row) return;
+    const group = currentGroup();
+    const ops = operationsOf(group);
+    const key = row.dataset.operationKey;
+    if (!(key in ops)) return;
+    ops[key] = !ops[key];
+    saveOperations(group, ops);
+    renderOperations(group);
+    renderKpi(group, daysOf(group), state.dayIndex);
+  });
+
+  function closeMenu() {
+    if (menuEl.hidden) return;
+    menuEl.hidden = true;
+    pickerEl.classList.remove('is-open');
+    pickerBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  pickerBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (menuEl.hidden) {
+      menuEl.hidden = false;
+      pickerEl.classList.add('is-open');
+      pickerBtn.setAttribute('aria-expanded', 'true');
+      searchEl.value = '';
+      renderTripList('');
+      searchEl.focus();
+    } else {
+      closeMenu();
+    }
+  });
+
+  listEl.addEventListener('click', function (e) {
+    const item = e.target.closest('.trip-item');
+    if (!item) return;
+    selectGroup(item.dataset.tripKey);
+    closeMenu();
+  });
+
+  searchEl.addEventListener('input', function () { renderTripList(searchEl.value); });
+
+  document.addEventListener('click', function (e) {
+    if (!pickerEl.contains(e.target)) closeMenu();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !menuEl.hidden) {
+      closeMenu();
+      pickerBtn.focus();
+    }
+  });
+
+  /* ---------- 初始化 ---------- */
+  /* 版本号：页头徽章 + 标签标题，用来确认线上是否已刷新（值来自 data/schema.js） */
+  const APP_VERSION = window.ROLLUP_VERSION || '';
+  if (APP_VERSION) {
+    const badge = $('appVersion');
+    if (badge) {
+      badge.textContent = 'v' + APP_VERSION;
+      badge.title = '前端版本 v' + APP_VERSION;
+    }
+    document.title = 'Rollup · 若来 · 把行程卷起来，出发 · v' + APP_VERSION;
+  }
+
+  renderTripList('');
+  if (allGroups.length) {
+    selectGroup(state.groupId);
+  } else {
+    $('editTripBtn').disabled = true;
+    $('kpiGrid').append(emptyBox('window.ROLLUP_GROUPS', '未加载到 data/groups.js'));
+  }
+})();

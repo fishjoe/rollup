@@ -1,0 +1,25 @@
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# 依赖与构建产物（当前项目无依赖，预留）
+node_modules/
+dist/
+build/
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+
+# 本机配置与临时产物（本地桥 tools/tripflow-bridge.py；配置里有 GAS /exec URL 与 DeepSeek key，绝不入库）
+config/tripflow.config.json
+tmp/
+__pycache__/
+*.pyc
+
+# 历史数据（不入库）
+Rollup/
