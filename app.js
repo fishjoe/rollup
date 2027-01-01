@@ -1561,17 +1561,18 @@
     $('editorCard').hidden = false;
     $('editorStatus').hidden = true;
     clearEditorError();
+    const setup = $('editorSetup');
+    if (setup) setup.hidden = !isNew;
+    if (isNew) {
+      const start = $('setupStartDate');
+      if (start && !start.value) start.value = todayISO();
+      const days = $('setupDays');
+      if (days && !days.value) days.value = '1';
+    }
     renderEditorDays(group);
     const editorCard = $('editorCard');
     if (editorCard && editorCard.scrollIntoView) {
       editorCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    if (isNew) {
-      const firstDate = $('editorDays').querySelector('.editor-day[data-day-index="0"] [data-day-field="date"]');
-      if (firstDate) {
-        firstDate.focus();
-        if (firstDate.select) firstDate.select();
-      }
     }
   }
 
@@ -1632,6 +1633,41 @@
       form.elements.groupId.value = record.meta.groupId;
     }
     return record;
+  }
+
+  function generateTripDays() {
+    const startInput = $('setupStartDate');
+    const countInput = $('setupDays');
+    const start = parseISODate(startInput ? startInput.value : '');
+    const count = Number(countInput ? countInput.value : 0);
+    if (!start || count < 1) {
+      showEditorError('请先填写开始日期和大于 0 的行程天数。');
+      return;
+    }
+    const record = readEditorRecord();
+    const days = [];
+    const base = new Date(start + 'T00:00:00');
+    for (let i = 0; i < count; i++) {
+      const date = new Date(base);
+      date.setDate(base.getDate() + i);
+      const iso = date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+      days.push({
+        index: i + 1,
+        date: iso.replace(/-/g, ''),
+        destination: '',
+        places: [],
+        sites: [],
+        supplierList: [],
+        connectedCarrier: [],
+        dayPlanDetailTexts: [],
+        status: '',
+        note: ''
+      });
+    }
+    record.data.dayPlans = days;
+    editorState.group = record;
+    renderEditorDays(record);
+    clearEditorError();
   }
 
   function addBlankDay() {
@@ -1797,6 +1833,9 @@
     if (group) showEditor(group, false);
   });
   $('itineraryForm').addEventListener('submit', saveEditor);
+  const setupGenerateBtn = $('setupGenerateBtn');
+  if (setupGenerateBtn) setupGenerateBtn.addEventListener('click', generateTripDays);
+
   $('addDayBtn').addEventListener('click', addBlankDay);
   $('editorDays').addEventListener('click', handleEditorAction);
   $('cancelEditorBtn').addEventListener('click', function () {

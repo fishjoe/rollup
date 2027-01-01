@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#000000">
 <title>Rollup · 若来 · 把行程卷起来，出发</title>
-<link rel="icon" type="image/png" href="assets/favicon.png?v=2.8.3">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.8.3">
-<link rel="apple-touch-icon" sizes="192x192" href="assets/icon-192.png?v=2.8.3">
-<link rel="manifest" href="manifest.webmanifest?v=2.8.3">
+<link rel="icon" type="image/png" href="assets/favicon.png?v=2.8.4">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.8.4">
+<link rel="apple-touch-icon" sizes="192x192" href="assets/icon-192.png?v=2.8.4">
+<link rel="manifest" href="manifest.webmanifest?v=2.8.4">
 <style>
 /* ============ 设计令牌 ============ */
 :root{
@@ -691,6 +691,10 @@ button{font:inherit}
 .import-copy{margin:0;font-size:13px;color:var(--muted)}
 .import-actions{display:flex;gap:10px;flex-wrap:wrap}
 #importStatus{margin:0;font-size:12.5px}
+
+.editor-setup{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:12px;border:1px dashed var(--border);border-radius:12px;background:var(--bg)}
+.editor-setup .mail-field{min-width:0}
+.editor-setup .mail-hint{flex:1 1 100%;margin:0}
 </style>
 </head>
 <body>
@@ -701,7 +705,7 @@ button{font:inherit}
 
     <a class="brand" href="#">
       <div class="brand-mark">
-        <img src="assets/logo.png?v=2.8.3" alt="Rollup" width="34" height="34">
+        <img src="assets/logo.png?v=2.8.4" alt="Rollup" width="34" height="34">
       </div>
       <span class="brand-name">
         Rollup
@@ -975,7 +979,7 @@ button{font:inherit}
       <div class="card-head">
         <div>
           <h3 id="editorTitle">新建行程</h3>
-          <p class="card-sub">填写已知内容即可，暂缺的信息可以留空。当前数据只保存在这台设备的浏览器中。</p>
+          <p class="card-sub">先填写团号和第一天日期；未填团号时会自动生成。每天可继续添加行程节点，缺的信息可以留空。当前数据只保存在这台设备的浏览器中。</p>
         </div>
       </div>
       <form id="itineraryForm">
@@ -1005,6 +1009,19 @@ button{font:inherit}
             <input type="number" name="infant" min="0" step="1">
           </label>
         </div>
+        <div id="editorSetup" class="editor-setup" hidden>
+          <label class="mail-field">
+            <span>开始日期</span>
+            <input type="date" id="setupStartDate">
+          </label>
+          <label class="mail-field mail-field-sm">
+            <span>行程天数</span>
+            <input type="number" id="setupDays" min="1" step="1" value="1">
+          </label>
+          <button type="button" class="btn" id="setupGenerateBtn">按天数生成行程</button>
+          <p class="mail-hint">先设置开始日期和天数，再生成每天的行程卡片；生成后仍可逐天修改。</p>
+        </div>
+
         <div id="editorDays"></div>
         <div class="editor-actions">
           <button class="btn" type="button" id="addDayBtn">添加一天</button>
@@ -1169,10 +1186,10 @@ button{font:inherit}
 
 </main>
 
-<script src="data/gmail-config.js?v=2.8.3"></script>
-<script src="data/schema.js?v=2.8.3"></script>
-<script src="data/groups.js?v=2.8.3"></script>
-<script src="data/trips.js?v=2.8.3"></script>
-<script src="app.js?v=2.8.3"></script>
+<script src="data/gmail-config.js?v=2.8.4"></script>
+<script src="data/schema.js?v=2.8.4"></script>
+<script src="data/groups.js?v=2.8.4"></script>
+<script src="data/trips.js?v=2.8.4"></script>
+<script src="app.js?v=2.8.4"></script>
 </body>
 </html>
