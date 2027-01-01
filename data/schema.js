@@ -1,6 +1,6 @@
 /* 应用版本号：每次改动都要递增（SemVer），并同步更新 index.html 里本地脚本的 ?v= 参数。
  * 页头徽章与浏览器标签标题都会显示它 —— 用来确认线上是否已经刷新。 */
-window.ROLLUP_VERSION = '2.7.0';
+window.ROLLUP_VERSION = '2.7.1';
 
 /* 行迹 Rollup · 团包记录（groupRecord）数据模板 —— 单一事实来源
  *
@@ -49,7 +49,7 @@ window.ROLLUP_SCHEMA = {
   /* 附件类型（attachments[].kind）→ 中文说明 */
   attachmentKinds: {
     itinerary: '行程单',
-    voucher: 'Voucher',
+    voucher: '行程凭证',
     welcome: '接机牌',
     rooming: '分房名单',
     invoice: '发票 / 报销单',
@@ -61,7 +61,7 @@ window.ROLLUP_SCHEMA = {
   /* 数据来源（meta.source）→ 中文说明 */
   sourceLabels: {
     email: '团包邮件',
-    rollup: '旧版 rollup',
+    rollup: '旧版 Rollup',
     manual: '手工录入',
     '': '未标注'
   },

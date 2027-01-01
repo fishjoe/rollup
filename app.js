@@ -59,6 +59,10 @@
     return host;
   }
 
+  function placeLabel(x) {
+    return x.name_zh || x.name;
+  }
+
   async function refreshPlaceDatalists() {
     ensureDatalists();
     const localities = $('datalist-locality');
@@ -74,24 +78,24 @@
     }
     localityOptions.forEach(function (x) {
       const o = document.createElement('option');
-      o.value = x.name;
-      o.label = x.name;
+      o.value = placeLabel(x);
+      o.label = placeLabel(x);
       localities.append(o);
     });
     placeOptions.filter(function (x) {
       return Array.isArray(x.types) && x.types.indexOf('tourist_attraction') >= 0;
     }).forEach(function (x) {
       const o = document.createElement('option');
-      o.value = x.name;
-      o.label = x.name;
+      o.value = placeLabel(x);
+      o.label = placeLabel(x);
       attractions.append(o);
     });
     placeOptions.filter(function (x) {
       return Boolean(x.is_supplier);
     }).forEach(function (x) {
       const o = document.createElement('option');
-      o.value = x.name;
-      o.label = x.name;
+      o.value = placeLabel(x);
+      o.label = placeLabel(x);
       suppliers.append(o);
     });
   }
@@ -1441,12 +1445,12 @@
       fields.className = 'editor-day-fields';
       const date = parseDay(day.date);
       fields.append(
-        editorField('Date', 'date', date ? date.iso : '', { type: 'date' }),
-        editorField('Lodging city', 'destination', day.destination || '', { list: 'datalist-locality' }),
-        editorField('Cities visited (comma separated)', 'places', listField(day.places), { list: 'datalist-attraction', wide: true }),
-        editorField('Attractions (comma separated)', 'sites', listField(day.sites), { list: 'datalist-attraction', wide: true }),
-        editorField('Suppliers (hotel/vehicle/restaurant, comma separated)', 'suppliers', listField(day.supplierList), { list: 'datalist-supplier', wide: true }),
-        editorField('Connecting flights (comma separated)', 'carriers', listField(day.connectedCarrier), { wide: true })
+        editorField('日期', 'date', date ? date.iso : '', { type: 'date' }),
+        editorField('住宿城市', 'destination', day.destination || '', { list: 'datalist-locality' }),
+        editorField('游玩城市（逗号分隔）', 'places', listField(day.places), { list: 'datalist-attraction', wide: true }),
+        editorField('景点（逗号分隔）', 'sites', listField(day.sites), { list: 'datalist-attraction', wide: true }),
+        editorField('供应商（酒店/车辆/餐厅，逗号分隔）', 'suppliers', listField(day.supplierList), { list: 'datalist-supplier', wide: true }),
+        editorField('中转航班（逗号分隔）', 'carriers', listField(day.connectedCarrier), { wide: true })
       );
       refreshPlaceDatalists();
       fields.querySelectorAll('input').forEach(function (input) {
